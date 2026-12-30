@@ -1,0 +1,33 @@
+# secrets — never commit
+upload/
+*.pem
+id_rsa*
+id_ed25519*
+*.key
+.env
+
+# data & caches
+data/
+cache/
+*.parquet
+*.warc
+*.warc.gz
+*.mhtml
+raw/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+
+# node (reference baseline)
+node_modules/
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
