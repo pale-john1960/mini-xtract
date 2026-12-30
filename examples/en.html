@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Why we batched our writes | Acme Engineering</title>
+<meta property="og:title" content="Why we batched our writes"><meta property="og:type" content="article">
+<meta property="og:site_name" content="Acme Engineering"><meta name="author" content="Tae Kim">
+<meta property="article:published_time" content="2026-05-04T09:00:00+00:00"></head>
+<body><header><nav><a href="/">Home</a> <a href="/blog">Blog</a> <a href="/docs">Docs</a></nav></header>
+<main><article><h1>Why we batched our writes</h1><p class="byline">By Tae Kim</p><time datetime="2026-05-04">May 4, 2026</time>
+<div class="post-content"><p>Our database spent most of its time waiting for the network. Every small write paid the round-trip cost, and the queue of pending writes grew during traffic spikes.</p>
+<p>We changed the writer to accumulate rows for ten milliseconds before flushing them as one request. Latency went up slightly for each row, but throughput nearly doubled.</p>
+<h2>What changed</h2><p>The batcher is a small ring buffer with a deadline. When the deadline passes, the flusher sends everything it has. If the buffer fills first, it flushes early.</p>
+<p>Failures are retried per batch with exponential backoff. A failed row is moved to a dead-letter table instead of blocking the rest of the batch.</p></div>
+<p>Related posts</p><ul class="related"><li><a href="/blog/queues">Queues at scale</a></li><li><a href="/blog/latency">Latency budgets</a></li></ul>
+</article></main><footer>© 2026 Acme Engineering. All rights reserved.</footer></body></html>

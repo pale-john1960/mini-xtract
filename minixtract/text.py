@@ -24,8 +24,8 @@ _DIGITS = str.maketrans(
     "٠١٢٣٤٥٦٧٨٩" "۰۱۲۳۴۵۶۷۸۹" "０１２３４５６７８９",  # Arabic-Indic, Persian, full-width
     "0123456789" "0123456789" "0123456789",
 )
-# Persian-specific letters distinguish fa from ar.
-_FA_ONLY = _rx.compile(r"[پچژگ]")
+# Persian-specific letters distinguish fa from ar: پ چ ژ گ plus the Persian yeh (ی U+06CC) and kaf (ک U+06A9).
+_FA_ONLY = _rx.compile(r"[\u067e\u0686\u0698\u06af\u06cc\u06a9]")
 # Characters that never get a space before them (Latin punctuation).
 _NO_SPACE_BEFORE = ".,;:!?)]}»”’%‰"
 _NO_SPACE_AFTER = "([{«“‘"

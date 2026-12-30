@@ -1,0 +1,9 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>書き込みをバッチ化した理由 | 山田エンジニアリング</title>
+<meta property="og:title" content="書き込みをバッチ化した理由"><meta property="og:type" content="article"><meta property="og:site_name" content="山田エンジニアリング">
+<meta name="author" content="田中一郎"></head>
+<body><nav><a href="/">ホーム</a> <a href="/blog">ブログ</a></nav>
+<article><h1>書き込みをバッチ化した理由</h1><p class="byline">文：田中一郎</p><time datetime="2026-05-04">2026年5月4日</time>
+<div class="entry-content">データベースはネットワークの待ち時間に大半の時間を費やしていました。小さな書き込みひとつひとつが往復の費用を払い、交通量が増えると書き込みの待ち行列が膨らみます。<br><br>
+そこで書き込み側を変更し、行を10ミリ秒ためめてから1回のリクエストとして送るようにしました。行あたりの遅延はわずかに増えましたが、スループットはほぼ倍になりました。<br><br>
+<h2>何が変わったか</h2>バッチャーは期限付きの小さなリングバッファです。期限が来るとフラッシャーがたまっている行をすべて送ります。バッファが先にいっぱいになれば早めに送ります。</div>
+<p>関連記事</p><a href="/x">大規模なキュー</a></article></body></html>
