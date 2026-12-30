@@ -148,7 +148,10 @@ def build(labels_path: str, raw_dir: str, out_dir: str, max_pages: int | None = 
     counts = Counter()
     lines = []
     for lp in str(labels_path).split(","):
-        lines.extend(Path(lp).read_text(encoding="utf-8").split("\n"))
+        if Path(lp).exists():
+            lines.extend(Path(lp).read_text(encoding="utf-8").split("\n"))
+        else:
+            print(f"label file not found (skipped): {lp}")
     for n, line in enumerate(lines):
         if not line.strip():
             continue
