@@ -7,7 +7,7 @@ newsxlm:
   max_per_lang: 400
   max_mb: 600
 crawl:
-  per_feed: 20
+  per_feed: 12
   delay: 1.0
 train:
   n_folds: 5

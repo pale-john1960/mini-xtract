@@ -28,9 +28,9 @@ def make_task(kind: str, cache_dir: Path, jobs):
         if kind == "download":
             from training.run_pipeline import do_download
 
-            job.set_progress(0.02, "downloading data")
+            job.set_progress(0.01, "starting download")
             with jobs.redirect(job):
-                do_download(cfg, log=job.log)
+                do_download(cfg, log=job.log, progress=lambda f, l="": job.set_progress(f, l or "downloading"))
             job.set_progress(1.0, "data ready")
         elif kind == "train":
             try:

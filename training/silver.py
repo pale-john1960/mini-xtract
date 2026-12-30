@@ -172,7 +172,7 @@ def silver_labels(html: str | bytes, url: str | None, lang: str | None = None, w
     return labels
 
 
-def label_index(out_dir="data/cache", limit_per_lang=None) -> dict:
+def label_index(out_dir="data/cache", limit_per_lang=None, log=print, progress=None) -> dict:
     """Label every cached RSS page (consensus bodies take ~1 s/page); writes <cache>/rss/labels.jsonl."""
     from pathlib import Path
 
@@ -189,9 +189,10 @@ def label_index(out_dir="data/cache", limit_per_lang=None) -> dict:
                 except Exception:
                     pass
     counts = Counter()
+    todo = [r for r in idx if r["file"] not in done and (not limit_per_lang or per_lang[r.get("lang") or "en"] < limit_per_lang)]
     rows = []
     per_lang = Counter()
-    for rec in idx:
+    for k, rec in enumerate(todo):
         lang = rec.get("lang") or "en"
         if limit_per_lang and per_lang[lang] >= limit_per_lang:
             continue
@@ -199,11 +200,15 @@ def label_index(out_dir="data/cache", limit_per_lang=None) -> dict:
             per_lang[lang] += 1
             continue
         html = read_page(out_dir, rec["file"])
+        if progress:
+            progress((k + 1) / max(1, len(todo)), f"labelling {k+1}/{len(todo)}")
         try:
             lab = silver_labels(html, rec["url"], lang=lang)
         except Exception as e:  # noqa: BLE001
-            print("label error", rec["url"], type(e).__name__)
+            log(f"label error {rec['url']}: {type(e).__name__}")
             continue
+        if (k + 1) % 5 == 0 or k + 1 == len(todo):
+            log(f"labelled {k+1}/{len(todo)} pages ({rec['host']})")
         per_lang[lang] += 1
         lab.update({"url": rec["url"], "host": rec["host"], "lang": lang, "kind": rec.get("kind", "article"),
                     "file": rec["file"]})

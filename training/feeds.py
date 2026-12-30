@@ -55,7 +55,7 @@ INDEX_PAGES = {
 }
 
 
-def http_get(url: str, timeout: int = 25) -> bytes:
+def http_get(url: str, timeout: int = 15) -> bytes:
     # percent-encode non-ASCII characters (Persian/Japanese URLs) before requesting
     parts = urllib.parse.urlsplit(url)
     url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, urllib.parse.quote(parts.path, safe="/%:@!$&'()*+,;=~.-[]"),
@@ -96,8 +96,8 @@ def parse_feed(data: bytes) -> list[dict]:
     return items
 
 
-def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=True, feeds=None, timeout=25,
-          max_pages=None) -> dict:
+def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=True, feeds=None, timeout=15,
+          max_pages=None, log=print, progress=None) -> dict:
     """Download up to `per_feed` articles per feed for each language into the cache.
     Pages already in the cache (verified by size/sha) are never downloaded again."""
     cache = Cache(out_dir)
@@ -116,13 +116,23 @@ def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=
     n_total = 0
     stats = {}
     feeds_all = feeds or FEEDS
+    total_units = sum(len(feeds_all.get(l, [])) for l in (langs or list(feeds_all))) + (len(INDEX_PAGES) if index_pages else 0)
+    units = 0
+
+    def tick(n_new=0):
+        nonlocal units
+        units += 1
+        if progress:
+            progress(units / max(1, total_units), f"feed {units}/{max(1, total_units)}")
+
     for lang in langs or list(feeds_all):
         n_ok = 0
         for feed in feeds_all.get(lang, []):
+            tick()
             try:
                 items = parse_feed(http_get(feed, timeout))
             except Exception as e:  # noqa: BLE001
-                print(f"[{lang}] feed failed {feed}: {type(e).__name__}")
+                log(f"[{lang}] feed failed {feed}: {type(e).__name__}")
                 continue
             for it in items[:per_feed]:
                 url = it["url"]
@@ -134,15 +144,17 @@ def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=
                 try:
                     html = http_get(url, timeout)
                 except Exception as e:  # noqa: BLE001
-                    print(f"[{lang}] skip {url[:80]}: {type(e).__name__}")
+                    log(f"[{lang}] skip {url[:80]}: {type(e).__name__}")
                     time.sleep(delay)
                     continue
                 if _store(cache, index_file, lang, url, html, kind="article", feed=feed, title=it.get("title", "")):
                     n_ok += 1
                     n_total += 1
                 time.sleep(delay)
+        log(f"[{lang}] feeds done: {n_ok} new pages")
         if index_pages:
             for url in INDEX_PAGES.get(lang, []):
+                tick()
                 if url in seen:
                     continue
                 seen.add(url)
@@ -151,9 +163,8 @@ def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=
                     if _store(cache, index_file, lang, url, html, kind="index", feed="", title=""):
                         n_ok += 1
                 except Exception as e:  # noqa: BLE001
-                    print(f"[{lang}] index page failed {url}: {type(e).__name__}")
+                    log(f"[{lang}] index page failed {url}: {type(e).__name__}")
         stats[lang] = n_ok
-        print(f"[{lang}] stored {n_ok} pages")
     index_file.close()
     return stats
 

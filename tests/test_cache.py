@@ -135,3 +135,18 @@ def test_error_classification_and_retry(tmp_path, monkeypatch):
     res2 = newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(cache_dir), shards=[str(shard)],
                             delay=0, log=lambda m: None)
     assert res2["pages"] == {"en": 2}
+
+
+def test_download_reports_progress_and_skips(tmp_path):
+    rows = [_page("en", i) for i in range(2)]  # one shard with rows, one without any wanted language
+    empty = dict(rows[0]); empty = {**empty, "language": "de", "uuid": "de-001"}
+    s1, s2 = tmp_path / "a.parquet", tmp_path / "b.parquet"
+    _write_shard(s1, rows)
+    _write_shard(s2, [empty])
+    cache_dir = tmp_path / "cache"
+    marks = []
+    res = newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(cache_dir), shards=[str(s1), str(s2)],
+                           delay=0, log=lambda m: None, progress=lambda f, l="": marks.append((round(f, 2), l)))
+    assert res["pages"] == {"en": 2}
+    assert any("no target rows" in l for _, l in marks)      # the empty shard is logged, not silent
+    assert marks[-1][0] == 0.4                                # fraction = pages/target (the caller maps it into the job bar)

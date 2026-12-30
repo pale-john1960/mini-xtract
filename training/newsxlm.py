@@ -51,24 +51,32 @@ def _hf_path(url: str) -> str | None:
     return f"hf://datasets/{m.group(1)}@{unquote(m.group(2))}/{unquote(m.group(3))}"
 
 
+_FS = None
+
+
+def _fs():
+    """One shared filesystem instance (revision/metadata resolution happens once, not per shard)."""
+    global _FS
+    if _FS is None:
+        tok = os.environ.get("HF_TOKEN")
+        try:
+            from huggingface_hub import HfFileSystem
+
+            _FS = HfFileSystem(token=tok or None)
+        except ImportError:
+            import fsspec
+
+            headers = {"Authorization": f"Bearer {tok}"} if tok else None
+            _FS = fsspec.filesystem("https", headers=headers)
+    return _FS
+
+
 def _open(url: str):
     """Random-access handle for a parquet shard. Prefers huggingface_hub's HfFileSystem (auth + CDN + retries);
     falls back to plain fsspec HTTPS with an optional HF_TOKEN header."""
     if "://" not in url:
         return open(url, "rb")
-    tok = os.environ.get("HF_TOKEN")
-    try:
-        from huggingface_hub import HfFileSystem
-
-        hf = _hf_path(url)
-        if hf:
-            return HfFileSystem(token=tok or None).open(hf, "rb")
-    except ImportError:
-        pass
-    import fsspec
-
-    headers = {"Authorization": f"Bearer {tok}"} if tok else None
-    return fsspec.filesystem("https", headers=headers).open(url, "rb", block_size=8 * 2**20)
+    return _FS().open(_hf_path(url) or url, "rb", block_size=8 * 2**20)
 
 
 def _classify(exc: Exception) -> tuple[str, int]:
@@ -181,16 +189,28 @@ def label_counts(cache: Cache) -> Counter:
 
 
 def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), max_per_lang: int = 400,
-             max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print, retries: int = 4) -> dict:
+             max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print, retries: int = 4,
+             progress=None, max_shards: int = 0, stall_limit: int = 40) -> dict:
     """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB."""
     cache = Cache(cache_dir)
     state = _load_state(cache)
     langs = list(langs)
     counts = label_counts(cache)
     budget = max_mb * 1_000_000
+    target = max(1, max_per_lang * len(langs))
+
+    def report(frac, label=""):
+        if progress:
+            progress(min(0.99, frac), label)
+
+    report(sum(min(counts[l], max_per_lang) for l in langs) / target, "pages")
     urls = shards or list_shards(repo)
     log(f"{len(urls)} shards listed; cached pages: {dict((l, counts[l]) for l in langs)}; budget {max_mb} MB")
+    visited = stall = 0
     for i, url in enumerate(urls):
+        if max_shards and visited >= max_shards:
+            log(f"shard cap reached ({max_shards} visited this run) — rerun the download to continue")
+            break
         if url in state["done_shards"]:
             continue
         if all(counts[l] >= max_per_lang for l in langs):
@@ -200,6 +220,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             log(f"traffic budget reached ({state['traffic_bytes']/1e6:.0f} MB)")
             break
         wanted = {l for l in langs if counts[l] < max_per_lang}
+        visited += 1
         t0 = time.time()
         recs, nbytes, gone = None, 0, False
         for attempt in range(max(1, retries)):
@@ -228,6 +249,15 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             continue
         state["traffic_bytes"] += nbytes
         new_rows = []
+        if not recs:
+            stall += 1
+            log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: no wanted-language rows — skipped ({time.time()-t0:.1f}s)")
+            report(sum(min(counts[l], max_per_lang) for l in langs) / target, f"shard {i+1}/{len(urls)} · no target rows")
+            if stall >= stall_limit:
+                log(f"no wanted-language rows in the last {stall_limit} shards — stopping early; rerun the download later to keep going")
+                break
+            continue
+        stall = 0
         for r in recs:
             l = r["language"]
             if counts[l] >= max_per_lang:
@@ -245,6 +275,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
         _save_state(cache, state)
         log(f"[{i+1}/{len(urls)}] +{len(new_rows)} pages ({time.time()-t0:.1f}s, traffic {state['traffic_bytes']/1e6:.0f} MB) "
             f"total={dict((l, counts[l]) for l in langs)}")
+        report(sum(min(counts[l], max_per_lang) for l in langs) / target, f"shard {i+1}/{len(urls)}")
         time.sleep(delay)
     result = {"pages": {l: counts[l] for l in langs}, "traffic_mb": round(state["traffic_bytes"] / 1e6, 1),
               "shards_done": len(state["done_shards"]), "failed_shards": len(state.get("failed_shards", {})),

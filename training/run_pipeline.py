@@ -15,7 +15,7 @@ from .evaluate import evaluate, to_markdown
 from .silver import label_index
 
 
-def do_download(cfg: dict, log=print, rss: bool = True) -> dict:
+def do_download(cfg: dict, log=print, rss: bool = True, progress=None) -> dict:
     sys_path = Path(__file__).resolve().parents[1]
     import sys
 
