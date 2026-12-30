@@ -10,6 +10,7 @@ Then:    git push / git pull work normally (core.sshCommand points at this file)
 import os
 import select
 import sys
+import threading
 
 import paramiko
 
@@ -46,18 +47,33 @@ client.connect(
 
 chan = client.get_transport().open_session()
 chan.exec_command(cmd)
-chan.settimeout(0.0)
 
 stdin, stdout, stderr = sys.stdin.buffer, sys.stdout.buffer, sys.stderr.buffer
-eof = False
-pending = b""
 CHUNK = 1 << 15
+
+
+def _send_stdin():
+    """Feed git's stdout (the pack data) into the channel from a thread so the main loop can keep draining."""
+    try:
+        while True:
+            data = stdin.read(CHUNK)
+            if not data:
+                break
+            chan.sendall(data)
+    except Exception as e:  # report, don't swallow: a truncated pack shows up as "early EOF" remotely
+        sys.stderr.write(f"git_ssh: stdin sender failed: {e!r}\n")
+        sys.stderr.flush()
+    finally:
+        try:
+            chan.shutdown_write()
+        except Exception:
+            pass
+
+
+threading.Thread(target=_send_stdin, daemon=True).start()
 while True:
-    rlist = [chan] + ([] if eof else [stdin])
-    r, _, _ = select.select(rlist, [], [], 0.5)
-    # always drain the channel first (the server blocks on progress output otherwise)
-    got_data = False
-    if chan in r:
+    r, _, _ = select.select([chan], [], [], 0.5)
+    if r:
         try:
             data = chan.recv(1 << 16)
         except OSError:
@@ -65,27 +81,12 @@ while True:
         if data:
             stdout.write(data)
             stdout.flush()
-            got_data = True
     while chan.recv_stderr_ready():
         data = chan.recv_stderr(1 << 16)
         if not data:
             break
         stderr.write(data)
         stderr.flush()
-    # push pending bytes while the remote window allows
-    while pending and chan.send_window_size > 0:
-        n = chan.send(pending[:CHUNK])
-        pending = pending[n:]
-        if n == 0:
-            break
-    if not eof and not pending and stdin in r:
-        data = stdin.read1(CHUNK) if hasattr(stdin, "read1") else os.read(stdin.fileno(), CHUNK)
-        if data:
-            pending += data
-        else:
-            eof = True
-    if eof and not pending and not chan.eof_sent:
-        chan.shutdown_write()
     if chan.exit_status_ready() and chan.eof_received and not chan.recv_ready():
         break
 
