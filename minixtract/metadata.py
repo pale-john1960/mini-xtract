@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import regex as _rx
 
 from .dates import DateCandidate, parse_dates
+from .features import _PRICE
 from .html import local
 from .text import key as norm_key
 

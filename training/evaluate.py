@@ -110,13 +110,19 @@ def run_model(html: str, url, lang, model) -> dict:
 
 
 def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en", "fa", "ja"), baselines=("heuristic", "trafilatura", "readability"),
-             limit_per_lang: int | None = None, min_body_tokens: int = 20) -> pd.DataFrame:
+             limit_per_lang: int | None = None, min_body_tokens: int = 20, hosts=None, by_host: bool = False) -> pd.DataFrame:
+    """Evaluate extractors on labelled pages. `hosts` restricts to a set of registrable domains (holdout)."""
+    from .dataset import registrable
+
     model = load_model(model_path) if model_path else None
+    hosts = {h.strip() for h in hosts} if hosts else None
     pages = defaultdict(list)
     for line in Path(labels_path).read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         lab = json.loads(line)
+        if hosts is not None and registrable(lab.get("host") or "") not in hosts:
+            continue
         if lab.get("kind", "article") != "article" or not lab.get("body"):
             continue
         if len(tokens_for_metric(lab["body"], lab.get("lang") or "en")) < min_body_tokens:
@@ -148,8 +154,13 @@ def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en"
                 agg = aggregate(rows)
                 agg.update({"lang": lang, "extractor": name})
                 results.append(agg)
+                if by_host:
+                    for host in sorted({r["host"] for r in rows}):
+                        sub = aggregate([r for r in rows if r["host"] == host])
+                        sub.update({"lang": lang, "extractor": name, "host": host})
+                        results.append(sub)
     df = pd.DataFrame(results)
-    cols = ["lang", "extractor", "pages", "body_mean_f1", "body_pass_90", "title_acc", "author_acc", "date_acc", "all4_rate"]
+    cols = ["lang", "extractor", "host", "pages", "body_mean_f1", "body_pass_90", "title_acc", "author_acc", "date_acc", "all4_rate"]
     return df[[c for c in cols if c in df.columns]] if len(df) else df
 
 
@@ -164,8 +175,11 @@ def main(argv=None):
     ap.add_argument("--model", default="minixtract/models/model.json.gz")
     ap.add_argument("--out", default="benchmarks/RESULTS.md")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--hosts", default=None, help="comma list of registrable domains to evaluate on (holdout)")
+    ap.add_argument("--by-host", action="store_true")
     args = ap.parse_args(argv)
-    df = evaluate(args.labels, args.raw, args.model, limit_per_lang=args.limit)
+    df = evaluate(args.labels, args.raw, args.model, limit_per_lang=args.limit,
+                  hosts=args.hosts.split(",") if args.hosts else None, by_host=args.by_host)
     md = to_markdown(df)
     print(md)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)

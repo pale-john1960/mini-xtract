@@ -50,7 +50,7 @@ def train_head(df: pd.DataFrame, head: str, cfg: dict, seed: int = 42) -> tuple[
 
     df = df[df["label"] >= 0].copy()
     feats = feature_columns(df)
-    X, y, w, g = df[feats], df["label"].astype(int).to_numpy(), df["weight"].fillna(1.0).to_numpy(), df["group"].astype(str).to_numpy()
+    X, y, w, g = df[feats], df["label"].astype(int).to_numpy(), (df["weight"] if "weight" in df.columns else pd.Series(1.0, index=df.index)).fillna(1.0).to_numpy(), df["group"].astype(str).to_numpy()
     groups = np.unique(g)
     n_folds = int(cfg["n_folds"])
     n_splits = max(2, min(n_folds, len(groups)))
@@ -63,8 +63,7 @@ def train_head(df: pd.DataFrame, head: str, cfg: dict, seed: int = 42) -> tuple[
             continue
         model, best = _fit_one(X.iloc[tr], y[tr], w[tr], X.iloc[va], y[va], w[va], cfg["params"], cfg["n_estimators"],
                                cfg["early_stopping"], seed + k)
-        oof[va] = model.predict_proba(X.iloc[va], raw_score=True)[:, 0] if hasattr(model, "predict_proba") else \
-            model.predict(X.iloc[va], raw_score=True)
+        oof[va] = np.asarray(model.predict(X.iloc[va], raw_score=True)).ravel()
         best_iters.append(best)
     # metrics on OOF (raw scores -> logistic with default 1,0 is fine for ranking metrics)
     if len(np.unique(y)) >= 2 and (oof != 0).any():
@@ -107,6 +106,7 @@ def main(argv=None):
     ap.add_argument("--out", default=None, help="model output path (overrides config)")
     ap.add_argument("--holdout", type=float, default=0.0, help="fraction of site groups held out for evaluation")
     ap.add_argument("--heads", default=None, help="comma list of heads to train (default: config)")
+    ap.add_argument("--exclude-groups", default=None, help="comma list of site groups (registrable domains) to leave out")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     data_dir = args.data or cfg["data"]["features_dir"]
@@ -117,7 +117,10 @@ def main(argv=None):
     trained, report = {}, {}
     holdout_groups = set()
     for head in heads:
-        df = load_rows(data_dir, head)
+        df = load_rows(data_dir, "block" if head == "body" else head)
+        if args.exclude_groups:
+            excl = {g.strip() for g in args.exclude_groups.split(",") if g.strip()}
+            df = df[~df["group"].astype(str).isin(excl)]
         if df.empty or df["label"].nunique() < 2:
             print(f"[{head}] skipped (no rows or single class)")
             continue

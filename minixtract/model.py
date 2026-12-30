@@ -24,7 +24,12 @@ class Head:
     def __init__(self, names, trees, a=1.0, b=0.0, bias=0.0):
         self.names = list(names)
         self.index = {n: i for i, n in enumerate(self.names)}
-        self.trees = trees
+        self.trees = [
+            {"f": np.asarray(t["f"], dtype=np.int64), "t": np.asarray(t["t"], dtype=np.float64),
+             "l": np.asarray(t["l"], dtype=np.int64), "r": np.asarray(t["r"], dtype=np.int64),
+             "leaf": np.asarray(t["leaf"], dtype=bool), "v": np.asarray(t["v"], dtype=np.float64)}
+            for t in trees
+        ]
         self.a, self.b, self.bias = float(a), float(b), float(bias)
 
     def matrix(self, rows: list[dict], feature_names: list[str]) -> np.ndarray:
@@ -128,8 +133,9 @@ def save_model(path, heads: dict[str, Head], config: dict, meta: dict):
         "config": config,
         **meta,
     }
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(path).with_suffix(path.suffix + ".tmp")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
     with gzip.open(tmp, "wt", encoding="utf-8") as f:
         json.dump(data, f, separators=(",", ":"), ensure_ascii=False)
     os.replace(tmp, path)
