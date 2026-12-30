@@ -1,0 +1,10 @@
+# Quick end-to-end run on a small RSS-crawled corpus (a few hundred pages). Proves the pipeline;
+# the resulting model is a smoke model, not the final one.
+crawl:
+  per_feed: 8
+  delay: 0.8
+train:
+  n_estimators: 300
+  early_stopping: 30
+  params: {num_leaves: 15, min_child_samples: 10, learning_rate: 0.05}
+model_path: minixtract/models/model.json.gz
