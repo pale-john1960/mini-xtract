@@ -172,13 +172,22 @@ def silver_labels(html: str | bytes, url: str | None, lang: str | None = None, w
     return labels
 
 
-def label_index(out_dir="data/raw", limit_per_lang=None) -> dict:
-    """Write data/labels.jsonl next to the raw index; returns counts."""
+def label_index(out_dir="data/cache", limit_per_lang=None) -> dict:
+    """Label every cached RSS page (consensus bodies take ~1 s/page); writes <cache>/rss/labels.jsonl."""
     from pathlib import Path
 
-    from .feeds import load_index
+    from .feeds import load_index, read_page
 
     idx = load_index(out_dir)
+    labels_path = Path(out_dir) / "rss" / "labels.jsonl"
+    done = set()
+    if labels_path.exists():
+        for line in labels_path.read_text(encoding="utf-8").split("\n"):
+            if line.strip():
+                try:
+                    done.add(json.loads(line)["file"])
+                except Exception:
+                    pass
     counts = Counter()
     rows = []
     per_lang = Counter()
@@ -186,9 +195,12 @@ def label_index(out_dir="data/raw", limit_per_lang=None) -> dict:
         lang = rec.get("lang") or "en"
         if limit_per_lang and per_lang[lang] >= limit_per_lang:
             continue
-        html = (Path(out_dir) / rec["file"]).read_bytes()
+        if rec["file"] in done:
+            per_lang[lang] += 1
+            continue
+        html = read_page(out_dir, rec["file"])
         try:
-            lab = silver_labels(html, rec["url"], lang=lang if rec.get("kind") == "article" else lang)
+            lab = silver_labels(html, rec["url"], lang=lang)
         except Exception as e:  # noqa: BLE001
             print("label error", rec["url"], type(e).__name__)
             continue
@@ -200,8 +212,8 @@ def label_index(out_dir="data/raw", limit_per_lang=None) -> dict:
             counts[(lang, k)] += bool(lab.get(k))
         counts[(lang, "authors")] += bool(lab.get("authors"))
         rows.append(lab)
-    out = Path(out_dir) / "labels.jsonl"
-    with open(out, "w", encoding="utf-8") as f:
+    labels_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(labels_path, "a", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n")
     print("labels:", dict(counts))

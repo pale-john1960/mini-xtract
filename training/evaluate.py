@@ -143,7 +143,9 @@ def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en"
         for name, fn in runners.items():
             rows = []
             for lab in pages.get(lang, []):
-                html = (Path(raw_dir) / lab["file"]).read_bytes()
+                from .feeds import read_page
+
+                html = read_page(raw_dir, lab["file"])
                 try:
                     r = fn(html, lab.get("url"), lang)
                 except Exception as e:  # noqa: BLE001

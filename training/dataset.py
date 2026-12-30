@@ -162,7 +162,9 @@ def build(labels_path: str, raw_dir: str, out_dir: str, max_pages: int | None = 
             continue
         if max_pages and n >= max_pages:
             break
-        html = (Path(raw_dir) / lab["file"]).read_bytes()
+        from .feeds import read_page
+
+        html = read_page(raw_dir, lab["file"])
         lang = lab.get("lang") or "en"
         group = registrable(lab.get("host") or "")
         try:

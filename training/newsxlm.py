@@ -1,16 +1,18 @@
-"""NewsXLM gold-label loader (https://huggingface.co/datasets/ispras-crawlers/newsxlm).
+"""Cached, resumable download of a small NewsXLM subset (https://huggingface.co/datasets/ispras-crawlers/newsxlm).
 
-29,081 manually annotated news pages in 56 languages. Each row has the HTML and `annotations`:
-[{xpath, text, labels}] with labels among title / publication_date / text / author / tag.
-We use the annotation *text* (no xpath resolution needed) to build gold fields.
+NewsXLM has 29,081 manually annotated news pages in 56 languages (~48 GB on the hub because of screenshots).
+This loader reads only `uuid/language/site/url/html/annotations` from the parquet shards, keeps only the
+requested languages, and stops when either the per-language cap or the traffic budget is reached, so a
+default run downloads well under 1 GB.
 
-The dataset is ~48 GB because of screenshots and extra HTML columns; this loader reads only the
-needed columns from the auto-converted parquet shards, and only the row groups of the requested
-languages, so a full en/fa/ja pass is a few GB of traffic. It is resumable (state file per shard).
+Everything is cached under `data/cache/`:
+  pages      data/cache/newsxlm/<lang>/<uuid>.html.gz   (sha256 recorded in the manifest)
+  labels     data/cache/newsxlm/labels.jsonl            (gold title/date/authors/body per page)
+  state      data/cache/newsxlm/state.json              (finished shards, traffic used)
+Re-running skips finished shards and verified pages; `verify()` re-hashes the cache and re-fetches only
+pages that fail. The dataset card states no license — make sure your use is permitted.
 
-Usage:
-  python -m training.newsxlm --langs en,fa,ja --max-per-lang 2000 --out data/newsxlm
-Note: the dataset card states no license; verify that your use complies with the authors' terms.
+CLI:  python -m training.newsxlm [--langs en,fa,ja] [--max-per-lang 400] [--max-mb 600] [--verify]
 """
 from __future__ import annotations
 
@@ -22,10 +24,12 @@ from collections import Counter
 from pathlib import Path
 
 from minixtract.dates import parse_dates
-from minixtract.text import key as norm_key
+
+from .cache import Cache
 
 PARQUET_API = "https://datasets-server.huggingface.co/parquet?dataset={repo}"
 COLUMNS = ["uuid", "language", "site", "url", "html", "annotations"]
+NS = "newsxlm"
 
 
 def list_shards(repo: str) -> list[str]:
@@ -37,20 +41,22 @@ def list_shards(repo: str) -> list[str]:
 
 
 def _open(url: str):
-    import fsspec
+    if "://" in url:
+        import fsspec
 
-    headers = {}
-    tok = os.environ.get("HF_TOKEN")
-    if tok:
-        headers["Authorization"] = f"Bearer {tok}"
-    return fsspec.filesystem("https", headers=headers or None).open(url, "rb", block_size=8 * 2**20)
+        headers = {}
+        tok = os.environ.get("HF_TOKEN")
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        return fsspec.filesystem("https", headers=headers or None).open(url, "rb", block_size=8 * 2**20)
+    return open(url, "rb")
 
 
-def shard_records(url: str, langs: set[str]) -> list[dict]:
-    """Yield {uuid, language, site, url, html, gold} for rows in `langs` of one parquet shard."""
+def shard_records(url: str, langs: set[str]) -> tuple[list[dict], int]:
+    """Return (rows in `langs`, bytes of html+annotations read) for one parquet shard (URL or local path)."""
     import pyarrow.parquet as pq
 
-    out = []
+    out, nbytes = [], 0
     with _open(url) as fh:
         pf = pq.ParquetFile(fh)
         for rg in range(pf.metadata.num_row_groups):
@@ -61,15 +67,18 @@ def shard_records(url: str, langs: set[str]) -> list[dict]:
             for row in tbl.to_pylist():
                 if row["language"] not in langs:
                     continue
-                gold = _gold_from_annotations(row.get("annotations") or [])
-                if not gold["text"]:
+                html = row["html"] or ""
+                anns = row.get("annotations") or []
+                nbytes += len(html) + len(json.dumps(anns, default=str))
+                gold = gold_from_annotations(anns)
+                if not gold["text"] or len(html) < 500:
                     continue
                 out.append({"uuid": row["uuid"], "language": row["language"], "site": row["site"], "url": row["url"],
-                            "html": row["html"], "gold": gold})
-    return out
+                            "html": html, "gold": gold})
+    return out, nbytes
 
 
-def _gold_from_annotations(anns: list) -> dict:
+def gold_from_annotations(anns: list) -> dict:
     text, title, date_raw, authors = [], [], [], []
     for a in anns:
         t = (a.get("text") or "").strip()
@@ -90,97 +99,147 @@ def _gold_from_annotations(anns: list) -> dict:
         if c:
             date = max(c, key=lambda c: (c.precision == "day", c.score)).iso_date
             break
-    return {"text": "\n".join(text), "title": title[0] if title else None, "date": date, "date_raw": date_raw[0] if date_raw else None,
-            "authors": authors[:5]}
+    return {"text": "\n".join(text), "title": title[0] if title else None, "date": date,
+            "date_raw": date_raw[0] if date_raw else None, "authors": authors[:5]}
 
 
-def download(repo: str, langs: list[str], out: str, max_per_lang: int | None = None, delay: float = 1.0, shards=None) -> dict:
-    out_dir = Path(out)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    state_path = out_dir / "state.json"
-    state = json.loads(state_path.read_text()) if state_path.exists() else {"done": []}
-    counts = {l: 0 for l in langs}
-    files = {l: open(out_dir / f"{l}.jsonl", "a", encoding="utf-8") for l in langs}
-    for l in langs:
-        p = out_dir / f"{l}.jsonl"
-        if p.exists():
-            counts[l] = sum(1 for _ in open(p, encoding="utf-8"))
+def _state_path(cache: Cache) -> Path:
+    return cache.root / NS / "state.json"
+
+
+def _load_state(cache: Cache) -> dict:
+    p = _state_path(cache)
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"done_shards": {}, "traffic_bytes": 0}
+
+
+def _save_state(cache: Cache, state: dict):
+    p = _state_path(cache)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(state, indent=1), encoding="utf-8")
+
+
+def label_row(key: str, rec: dict) -> dict:
+    g = rec["gold"]
+    host = rec["site"] or (rec["url"].split("/")[2] if "/" in rec["url"] else rec["site"])
+    return {"url": rec["url"], "host": host, "lang": rec["language"], "kind": "article", "file": f"{NS}/{key}.gz",
+            "uuid": rec["uuid"], "title": g["title"], "date": g["date"], "date_raw": g["date_raw"],
+            "authors": g["authors"], "body": g["text"] or None, "body_source": "newsxlm-gold"}
+
+
+def _append_labels(cache: Cache, rows: list[dict]):
+    p = cache.root / NS / "labels.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n")
+
+
+def label_counts(cache: Cache) -> Counter:
+    p = cache.root / NS / "labels.jsonl"
+    c: Counter = Counter()
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").split("\n"):
+            if line.strip():
+                try:
+                    c[json.loads(line)["lang"]] += 1
+                except Exception:  # noqa: BLE001
+                    c["_bad"] += 1
+    return c
+
+
+def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), max_per_lang: int = 400,
+             max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print) -> dict:
+    """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB."""
+    cache = Cache(cache_dir)
+    state = _load_state(cache)
+    langs = list(langs)
+    counts = label_counts(cache)
+    budget = max_mb * 1_000_000
     urls = shards or list_shards(repo)
+    log(f"{len(urls)} shards listed; cached pages: {dict((l, counts[l]) for l in langs)}; budget {max_mb} MB")
     for i, url in enumerate(urls):
-        if url in state["done"] or all(max_per_lang and counts[l] >= max_per_lang for l in langs):
-            if url in state["done"]:
-                continue
+        if url in state["done_shards"]:
+            continue
+        if all(counts[l] >= max_per_lang for l in langs):
+            log("all per-language caps reached")
             break
+        if state["traffic_bytes"] >= budget:
+            log(f"traffic budget reached ({state['traffic_bytes']/1e6:.0f} MB)")
+            break
+        wanted = {l for l in langs if counts[l] < max_per_lang}
         t0 = time.time()
         try:
-            recs = shard_records(url, set(langs))
+            recs, nbytes = shard_records(url, wanted)
         except Exception as e:  # noqa: BLE001
-            print(f"[{i+1}/{len(urls)}] failed {url.rsplit('/', 1)[-1]}: {type(e).__name__}: {str(e)[:80]}")
-            time.sleep(10)
+            log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]} failed: {type(e).__name__}: {str(e)[:100]}")
+            time.sleep(5)
             continue
+        state["traffic_bytes"] += nbytes
+        new_rows = []
         for r in recs:
             l = r["language"]
-            if max_per_lang and counts[l] >= max_per_lang:
+            if counts[l] >= max_per_lang:
                 continue
-            files[l].write(json.dumps(r, ensure_ascii=False) + "\n")
+            key = f"{l}/{r['uuid']}"
+            if cache.has(key):
+                counts[l] += 1
+                continue
+            cache.put(f"{NS}/{key}", r["html"].encode("utf-8"), origin=url,
+                      meta={"lang": l, "url": r["url"], "site": r["site"]})
+            new_rows.append(label_row(key, r))
             counts[l] += 1
-        for f in files.values():
-            f.flush()
-        state["done"].append(url)
-        state_path.write_text(json.dumps(state))
-        print(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: +{len(recs)} ({time.time()-t0:.1f}s) total={counts}")
+        _append_labels(cache, new_rows)
+        state["done_shards"][url] = {"rows": len(recs), "bytes": nbytes}
+        _save_state(cache, state)
+        log(f"[{i+1}/{len(urls)}] +{len(new_rows)} pages ({time.time()-t0:.1f}s, traffic {state['traffic_bytes']/1e6:.0f} MB) "
+            f"total={dict((l, counts[l]) for l in langs)}")
         time.sleep(delay)
-    for f in files.values():
-        f.close()
-    return counts
+    result = {"pages": {l: counts[l] for l in langs}, "traffic_mb": round(state["traffic_bytes"] / 1e6, 1),
+              "shards_done": len(state["done_shards"]), "labels": str(cache.root / NS / "labels.jsonl")}
+    log(f"done: {result}")
+    return result
+
+
+def verify(cache_dir="data/cache", log=print) -> dict:
+    """Re-hash cached NewsXLM pages; broken ones are removed so the next download re-fetches them."""
+    cache = Cache(cache_dir)
+
+    def ok(data: bytes, ent) -> bool:
+        return len(data) > 500 and b"<" in data
+
+    res = cache.verify_all(prefix=f"{NS}/", integrity=ok)
+    lp = cache.root / NS / "labels.jsonl"
+    if lp.exists():
+        rows = [json.loads(l) for l in lp.read_text(encoding="utf-8").split("\n") if l.strip()]
+        keep = [r for r in rows if cache.has(f"{NS}/{r['lang']}/{r['uuid']}")]
+        if len(keep) != len(rows):
+            lp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep), encoding="utf-8")
+            # pages were lost: forget shard completion so they are visited again
+            _save_state(cache, {"done_shards": {}, "traffic_bytes": _load_state(cache)["traffic_bytes"]})
+    log(f"verify: ok={res['ok']} broken={len(res['broken'])}")
+    return res
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="ispras-crawlers/newsxlm")
     ap.add_argument("--langs", default="en,fa,ja")
-    ap.add_argument("--max-per-lang", type=int, default=None)
-    ap.add_argument("--out", default="data/newsxlm")
+    ap.add_argument("--max-per-lang", type=int, default=400)
+    ap.add_argument("--max-mb", type=int, default=600)
+    ap.add_argument("--cache", default="data/cache")
     ap.add_argument("--delay", type=float, default=1.0)
+    ap.add_argument("--verify", action="store_true", help="re-hash the cache and refetch broken pages")
     ap.add_argument("--list", action="store_true", help="only list shards")
     args = ap.parse_args(argv)
     if args.list:
         for u in list_shards(args.repo):
             print(u)
         return 0
-    print(download(args.repo, args.langs.split(","), args.out, args.max_per_lang, args.delay))
+    if args.verify:
+        verify(args.cache)
+    download(args.repo, tuple(args.langs.split(",")), args.max_per_lang, args.max_mb, args.cache, args.delay)
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-def to_labels(newsxlm_dir: str, raw_dir: str, labels_path: str, langs=("en", "fa", "ja")) -> int:
-    """Convert downloaded NewsXLM jsonl into the labels.jsonl format used by training.dataset.build."""
-    raw = Path(raw_dir) / "newsxlm"
-    n = 0
-    with open(labels_path, "a", encoding="utf-8") as out:
-        for lang in langs:
-            p = Path(newsxlm_dir) / f"{lang}.jsonl"
-            if not p.exists():
-                continue
-            d = raw / lang
-            d.mkdir(parents=True, exist_ok=True)
-            for line in p.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                r = json.loads(line)
-                fp = d / f"{r['uuid']}.html"
-                if not fp.exists():
-                    fp.write_text(r["html"], encoding="utf-8")
-                g = r["gold"]
-                out.write(json.dumps({
-                    "url": r["url"], "host": r["site"] or r["url"].split("/")[2] if "/" in r["url"] else r["site"],
-                    "lang": lang, "kind": "article", "file": str(fp.relative_to(raw_dir)),
-                    "title": g["title"], "date": g["date"], "authors": g["authors"], "body": g["text"] or None,
-                    "body_source": "newsxlm-gold", "date_raw": g["date_raw"],
-                }, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n")
-                n += 1
-    print(f"wrote {n} label rows to {labels_path}")
-    return n

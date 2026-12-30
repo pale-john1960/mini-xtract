@@ -6,7 +6,9 @@ from pathlib import Path
 import yaml
 
 DEFAULTS = {
-    "data": {"raw_dir": "data/raw", "labels": "data/raw/labels.jsonl", "features_dir": "data/features"},
+    "data": {"raw_dir": "data/cache", "labels": "data/cache/rss/labels.jsonl,data/cache/newsxlm/labels.jsonl",
+             "features_dir": "data/features"},
+    "newsxlm": {"max_per_lang": 400, "max_mb": 600},
     "crawl": {"per_feed": 12, "delay": 1.0, "langs": ["en", "fa", "ja"]},
     "train": {
         "n_folds": 5,
@@ -18,8 +20,6 @@ DEFAULTS = {
         "heads": ["body", "container", "title", "author", "date", "page"],
     },
     "model_path": "minixtract/models/model.json.gz",
-    "newsxlm": {"enabled": False, "repo": "ispras-crawlers/newsxlm", "langs": ["en", "fa", "ja"], "max_per_lang": None,
-                "out": "data/newsxlm"},
 }
 
 

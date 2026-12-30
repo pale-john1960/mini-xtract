@@ -14,6 +14,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from .cache import Cache
+
 UA = "minixtract/0.1 (+https://github.com/pale-john1960/mini-xtract; research crawler; contact via repo issues)"
 
 # Public feeds. `kind` is "article" for news feeds and "index" for section/home pages used as negatives.
@@ -90,19 +92,24 @@ def parse_feed(data: bytes) -> list[dict]:
     return items
 
 
-def crawl(langs=None, out_dir="data/raw", per_feed=12, delay=1.0, index_pages=True, feeds=None, timeout=25) -> dict:
-    """Download up to `per_feed` articles per feed for each language. Resumable (skips known URLs)."""
-    out = Path(out_dir)
+def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=True, feeds=None, timeout=25,
+          max_pages=None) -> dict:
+    """Download up to `per_feed` articles per feed for each language into the cache.
+    Pages already in the cache (verified by size/sha) are never downloaded again."""
+    cache = Cache(out_dir)
+    out = cache.root / "rss"
     out.mkdir(parents=True, exist_ok=True)
     index_path = out / "index.jsonl"
     seen = set()
     if index_path.exists():
-        for line in index_path.read_text(encoding="utf-8").splitlines():
-            try:
-                seen.add(json.loads(line)["url"])
-            except Exception:
-                pass
+        for line in index_path.read_text(encoding="utf-8").split("\n"):
+            if line.strip():
+                try:
+                    seen.add(json.loads(line)["url"])
+                except Exception:
+                    pass
     index_file = open(index_path, "a", encoding="utf-8")
+    n_total = 0
     stats = {}
     feeds_all = feeds or FEEDS
     for lang in langs or list(feeds_all):
@@ -118,14 +125,17 @@ def crawl(langs=None, out_dir="data/raw", per_feed=12, delay=1.0, index_pages=Tr
                 if url in seen:
                     continue
                 seen.add(url)
+                if max_pages and n_total >= max_pages:
+                    break
                 try:
                     html = http_get(url, timeout)
                 except Exception as e:  # noqa: BLE001
                     print(f"[{lang}] skip {url[:80]}: {type(e).__name__}")
                     time.sleep(delay)
                     continue
-                _store(out, index_file, lang, url, html, kind="article", feed=feed, title=it.get("title", ""))
-                n_ok += 1
+                if _store(cache, index_file, lang, url, html, kind="article", feed=feed, title=it.get("title", "")):
+                    n_ok += 1
+                    n_total += 1
                 time.sleep(delay)
         if index_pages:
             for url in INDEX_PAGES.get(lang, []):
@@ -134,8 +144,8 @@ def crawl(langs=None, out_dir="data/raw", per_feed=12, delay=1.0, index_pages=Tr
                 seen.add(url)
                 try:
                     html = http_get(url, timeout)
-                    _store(out, index_file, lang, url, html, kind="index", feed="", title="")
-                    n_ok += 1
+                    if _store(cache, index_file, lang, url, html, kind="index", feed="", title=""):
+                        n_ok += 1
                 except Exception as e:  # noqa: BLE001
                     print(f"[{lang}] index page failed {url}: {type(e).__name__}")
         stats[lang] = n_ok
@@ -144,21 +154,28 @@ def crawl(langs=None, out_dir="data/raw", per_feed=12, delay=1.0, index_pages=Tr
     return stats
 
 
-def _store(out: Path, index_file, lang: str, url: str, html: bytes, kind: str, feed: str, title: str):
+def _store(cache: Cache, index_file, lang: str, url: str, html: bytes, kind: str, feed: str, title: str) -> bool:
     sha = hashlib.sha256(html).hexdigest()[:16]
-    d = out / lang
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{sha}.html"
-    if not path.exists():
-        path.write_bytes(html)
+    key = f"rss/{lang}/{sha}"
+    if not cache.has(key):
+        cache.put(key, html, origin=url, meta={"url": url, "lang": lang, "kind": kind, "feed": feed})
     rec = {"url": url, "lang": lang, "kind": kind, "feed": feed, "feed_title": title, "sha": sha,
-           "file": str(path.relative_to(out)), "host": urllib.parse.urlparse(url).netloc.lower()}
+           "file": f"rss/{lang}/{sha}.gz", "host": urllib.parse.urlparse(url).netloc.lower()}
     index_file.write(json.dumps(rec, ensure_ascii=False) + "\n")
     index_file.flush()
+    return True
 
 
-def load_index(out_dir="data/raw") -> list[dict]:
-    p = Path(out_dir) / "index.jsonl"
+def load_index(out_dir="data/cache") -> list[dict]:
+    p = Path(out_dir) / "rss" / "index.jsonl"
     if not p.exists():
         return []
-    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [json.loads(l) for l in p.read_text(encoding="utf-8").split("\n") if l.strip()]
+
+
+def read_page(cache_dir: str, file: str) -> bytes:
+    """Read a cached page (`file` is relative to the cache root, gzip-aware)."""
+    import gzip as _gz
+
+    p = Path(cache_dir) / file
+    return _gz.decompress(p.read_bytes()) if p.suffix == ".gz" else p.read_bytes()
