@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mini·xtract — article extraction studio</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{
+  --bg:#0a0e17;--bg2:#0e1422;--surface:rgba(255,255,255,.045);--surface2:rgba(255,255,255,.07);
+  --border:rgba(255,255,255,.09);--border2:rgba(255,255,255,.16);--text:#e7eaf3;--muted:#98a0b3;--dim:#5f687d;
+  --violet:#8b5cf6;--cyan:#22d3ee;--amber:#f59e0b;--rose:#fb7185;--emerald:#34d399;--blue:#60a5fa;
+  --grid:rgba(255,255,255,.035);--shadow:0 20px 60px -30px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.02) inset;
+  --glow1:rgba(139,92,246,.22);--glow2:rgba(34,211,238,.16);--glow3:rgba(244,114,182,.10);
+  --grad:linear-gradient(135deg,#8b5cf6 0%,#22d3ee 100%);
+  --ui:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif;
+  --display:"Iowan Old Style","Palatino Linotype","Book Antiqua",Palatino,Georgia,"Times New Roman",serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --fa:"Vazirmatn","IRANSansX","IRANSans","Noto Naskh Arabic","Segoe UI",Tahoma,sans-serif;
+  --ja:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Noto Sans CJK JP","Yu Gothic",Meiryo,"Segoe UI",sans-serif;
+}
+html[data-theme="light"]{
+  --bg:#f5f6fa;--bg2:#ffffff;--surface:#ffffff;--surface2:#f3f4f9;--border:#e4e7ef;--border2:#cfd4e2;
+  --text:#0f172a;--muted:#5b6477;--dim:#8e96aa;--grid:rgba(15,23,42,.045);
+  --shadow:0 10px 30px -18px rgba(15,23,42,.25),0 0 0 1px rgba(255,255,255,.6) inset;
+  --glow1:rgba(139,92,246,.16);--glow2:rgba(34,211,238,.14);--glow3:rgba(244,114,182,.12);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--ui);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+body{min-height:100vh;position:relative;overflow-x:hidden}
+.bg{position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(600px 400px at 12% -5%,var(--glow1),transparent 60%),
+    radial-gradient(700px 500px at 95% 10%,var(--glow2),transparent 60%),
+    radial-gradient(500px 400px at 50% 110%,var(--glow3),transparent 60%),
+    linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px),
+    linear-gradient(180deg,var(--bg2),var(--bg));
+  background-size:auto,auto,auto,44px 44px,44px 44px,auto}
+a{color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
+code,pre{font-family:var(--mono);font-size:12.5px}
+.wrap{max-width:1360px;margin:0 auto;padding:0 24px}
+
+/* ---------- top bar */
+.topbar{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  background:color-mix(in srgb,var(--bg) 72%,transparent);border-bottom:1px solid var(--border)}
+.topbar .wrap{display:flex;align-items:center;gap:16px;height:64px}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none}
+.logo{width:34px;height:34px;border-radius:10px;background:var(--grad);display:grid;place-items:center;box-shadow:0 8px 24px -10px var(--violet)}
+.logo svg{width:18px;height:18px}
+.wordmark{font-weight:800;letter-spacing:-.02em;font-size:18px}
+.wordmark i{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.tag{font-size:12px;color:var(--muted);margin-left:2px;margin-top:4px;white-space:nowrap}
+.topbar .spacer{flex:1}
+.pills{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;border:1px solid var(--border);
+  background:var(--surface);font-size:12.5px;color:var(--muted);white-space:nowrap}
+.pill b{color:var(--text);font-weight:600}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim);box-shadow:0 0 0 3px color-mix(in srgb,var(--dim) 20%,transparent)}
+.dot.ok{background:var(--emerald);box-shadow:0 0 0 3px color-mix(in srgb,var(--emerald) 22%,transparent)}
+.dot.warn{background:var(--amber);box-shadow:0 0 0 3px color-mix(in srgb,var(--amber) 22%,transparent)}
+.dot.run{background:var(--cyan);box-shadow:0 0 0 3px color-mix(in srgb,var(--cyan) 25%,transparent);animation:pulse 1.2s infinite}
+.dot.err{background:var(--rose);box-shadow:0 0 0 3px color-mix(in srgb,var(--rose) 22%,transparent)}
+.iconbtn{width:36px;height:36px;border-radius:10px;border:1px solid var(--border);background:var(--surface);display:grid;place-items:center;cursor:pointer;transition:.2s}
+.iconbtn:hover{background:var(--surface2);border-color:var(--border2)}
+.iconbtn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------- hero */
+.hero{padding:38px 0 22px;display:grid;grid-template-columns:1.3fr .9fr;gap:28px;align-items:end}
+.hero h1{font-size:34px;line-height:1.12;margin:0 0 10px;letter-spacing:-.025em;font-weight:800}
+.hero h1 em{font-style:normal;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero p{margin:0;color:var(--muted);max-width:60ch}
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.step{padding:12px 12px 11px;border-radius:14px;border:1px solid var(--border);background:var(--surface);position:relative}
+.step small{display:block;color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.08em}
+.step span{font-weight:600;font-size:13.5px}
+.step .dot{position:absolute;right:10px;top:12px}
+.step .dot.ok{box-shadow:none}.step .dot.warn{box-shadow:none}
+
+/* ---------- panels */
+.panel{border:1px solid var(--border);border-radius:20px;background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.workbench{display:grid;grid-template-columns:minmax(360px,5fr) minmax(0,7fr);gap:18px;align-items:start;margin-bottom:18px}
+.panel-head{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--border)}
+.panel-head h2{margin:0;font-size:14px;font-weight:700;letter-spacing:.01em;display:flex;align-items:center;gap:9px}
+.panel-head h2 svg{width:16px;height:16px;stroke:var(--violet);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.panel-head .spacer{flex:1}
+.panel-body{padding:16px 18px 18px}
+
+/* segmented tabs */
+.seg{display:inline-flex;padding:3px;border-radius:11px;background:var(--surface2);border:1px solid var(--border);gap:2px}
+.seg button{border:0;background:transparent;padding:7px 12px;border-radius:8px;cursor:pointer;color:var(--muted);font-size:13px;font-weight:600;transition:.15s}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:var(--bg2);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+html[data-theme="light"] .seg button.on{background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.12)}
+
+/* inputs */
+.field{display:flex;gap:8px}
+.input,select.input,textarea.input{width:100%;border:1px solid var(--border);background:var(--bg2);border-radius:12px;padding:11px 13px;color:var(--text);outline:none;transition:.15s}
+.input:focus{border-color:var(--violet);box-shadow:0 0 0 3px color-mix(in srgb,var(--violet) 22%,transparent)}
+textarea.input{min-height:230px;resize:vertical;font-family:var(--mono);font-size:12.5px;line-height:1.5}
+select.input{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+  background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-size:5px 5px;background-repeat:no-repeat;padding-right:32px;cursor:pointer}
+.options{display:grid;grid-template-columns:1fr 1.25fr auto;gap:10px;align-items:end;margin-top:12px}
+.options label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+.check{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);cursor:pointer;height:42px}
+.check input{accent-color:var(--violet);width:16px;height:16px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text);
+  padding:10px 16px;border-radius:12px;font-weight:600;font-size:14px;cursor:pointer;transition:.18s;white-space:nowrap}
+.btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.btn:hover{border-color:var(--border2);transform:translateY(-1px)}
+.btn:active{transform:translateY(0)}
+.btn:disabled{opacity:.55;cursor:not-allowed;transform:none}
+.btn.primary{border:0;color:#fff;background:var(--grad);box-shadow:0 10px 30px -12px var(--violet)}
+.btn.primary:hover{box-shadow:0 14px 34px -12px var(--violet)}
+.btn.small{padding:7px 11px;font-size:12.5px;border-radius:10px}
+.btn.wide{width:100%;padding:13px 16px;font-size:15px}
+.btn.ghost{background:transparent}
+.btn.danger{color:var(--rose)}
+.spin{width:16px;height:16px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:rot .7s linear infinite}
+.btn:not(.primary) .spin{border-color:color-mix(in srgb,var(--text) 25%,transparent);border-top-color:var(--text)}
+
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.chip{border:1px solid var(--border);background:var(--bg2);padding:6px 11px;border-radius:999px;font-size:12.5px;cursor:pointer;transition:.15s;color:var(--muted)}
+.chip:hover{color:var(--text);border-color:var(--border2);transform:translateY(-1px)}
+.chip[lang=fa]{font-family:var(--fa)}.chip[lang=ja]{font-family:var(--ja)}
+
+/* dropzone */
+.drop{border:1.5px dashed var(--border2);border-radius:14px;padding:26px 16px;text-align:center;color:var(--muted);cursor:pointer;transition:.15s;background:var(--bg2)}
+.drop.over{border-color:var(--violet);background:color-mix(in srgb,var(--violet) 8%,var(--bg2));color:var(--text)}
+.drop b{color:var(--text)}
+.drop svg{width:26px;height:26px;stroke:var(--violet);fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin-bottom:6px}
+.files{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.file{display:flex;align-items:center;gap:10px;font-size:13px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg2)}
+.file .name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file .st{color:var(--muted);font-size:12px}
+
+/* ---------- result */
+.result-head{padding:18px 22px 16px;border-bottom:1px solid var(--border);animation:rise .35s ease}
+.kicker{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--surface2);color:var(--muted)}
+.badge.ok{color:var(--emerald);border-color:color-mix(in srgb,var(--emerald) 40%,transparent);background:color-mix(in srgb,var(--emerald) 12%,transparent)}
+.badge.no{color:var(--rose);border-color:color-mix(in srgb,var(--rose) 40%,transparent);background:color-mix(in srgb,var(--rose) 12%,transparent)}
+.badge.lang{font-size:13px}
+.badge.amber{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 40%,transparent)}
+.title{font-family:var(--display);font-size:29px;line-height:1.22;margin:0 0 12px;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
+.meta{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;color:var(--muted);font-size:13.5px}
+.meta .kv{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:10px;background:var(--surface2);border:1px solid var(--border)}
+.meta .kv svg{width:14px;height:14px;stroke:var(--muted);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.meta .kv b{color:var(--text);font-weight:600}
+.authors{display:flex;gap:6px;flex-wrap:wrap}
+.author{padding:3px 10px;border-radius:999px;background:color-mix(in srgb,var(--violet) 14%,transparent);color:var(--text);font-size:12.5px;font-weight:600}
+.meters{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}
+.meter small{display:flex;justify-content:space-between;color:var(--muted);font-size:11.5px;margin-bottom:5px}
+.meter small b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+.bar{height:6px;border-radius:999px;background:var(--surface2);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:999px;background:var(--grad);transition:width .7s cubic-bezier(.2,.8,.2,1)}
+.bar i.mid{background:linear-gradient(90deg,#f59e0b,#fbbf24)}
+.bar i.low{background:linear-gradient(90deg,#fb7185,#f43f5e)}
+.bar i.good{background:linear-gradient(90deg,#10b981,#34d399)}
+
+.article{padding:18px 22px 22px;font-size:16px;line-height:1.75;overflow-wrap:anywhere}
+.article[lang=fa]{font-family:var(--fa);direction:rtl;text-align:right;font-size:16.5px;line-height:2}
+.article[lang=ja]{font-family:var(--ja);line-height:1.95;text-align:justify}
+.article p{margin:0 0 .95em}
+.article h3,.article h4{font-family:var(--display);margin:1.2em 0 .4em;font-weight:600}
+.article img{max-width:100%;border-radius:10px;margin:8px 0}
+.article .cap{color:var(--dim);font-size:13px;margin-top:1em}
+.mono{white-space:pre-wrap;word-break:break-word;font-family:var(--mono);font-size:12.5px;line-height:1.55;color:var(--text);padding:18px 22px;margin:0;max-height:620px;overflow:auto}
+.empty{padding:60px 24px;text-align:center;color:var(--muted)}
+.empty svg{width:44px;height:44px;stroke:var(--dim);fill:none;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round;margin-bottom:10px}
+.skel{height:14px;border-radius:6px;margin:12px 22px;background:linear-gradient(90deg,var(--surface2) 25%,color-mix(in srgb,var(--surface2) 50%,var(--border2)) 50%,var(--surface2) 75%);background-size:200% 100%;animation:shimmer 1.3s infinite}
+.skel.t{height:28px;width:70%}.skel.s{width:45%}
+
+.blocks{padding:8px 14px 14px;max-height:640px;overflow:auto}
+.blk{display:grid;grid-template-columns:84px 1fr;gap:12px;align-items:center;padding:8px 8px;border-radius:10px;border:1px solid transparent}
+.blk+.blk{margin-top:2px}
+.blk.sel{background:color-mix(in srgb,var(--emerald) 7%,transparent);border-color:color-mix(in srgb,var(--emerald) 18%,transparent)}
+.blk .p{font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px}
+.blk .p .bar{flex:1;height:5px}
+.blk .tx{font-size:13.5px;color:var(--text);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.blk .tx small{color:var(--dim);margin-right:8px;font-family:var(--mono);font-size:11px}
+.blk[lang=fa] .tx{font-family:var(--fa);direction:rtl}.blk[lang=ja] .tx{font-family:var(--ja)}
+
+/* ---------- batch */
+.table{width:100%;border-collapse:collapse;font-size:13.5px}
+.table th{text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);font-weight:600;padding:10px 12px;border-bottom:1px solid var(--border)}
+.table td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
+.table td.t{max-width:380px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.table tr:hover td{background:color-mix(in srgb,var(--surface2) 60%,transparent)}
+.tagx{font-family:var(--mono);font-size:11px;padding:2px 6px;border-radius:6px;background:var(--surface2);border:1px solid var(--border);color:var(--muted)}
+.mono-x{font-family:var(--mono);font-size:12px}
+
+/* ---------- lab */
+.lab{margin-bottom:18px}
+.lab .panel-body{padding:0}
+.lab-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0}
+.lab-col{padding:18px 20px;border-right:1px solid var(--border);min-width:0}
+.lab-col:last-child{border-right:0}
+.lab-col h3{margin:0 0 4px;font-size:15px;display:flex;align-items:center;gap:9px}
+.lab-col h3 .num{width:22px;height:22px;border-radius:7px;background:var(--grad);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:800}
+.lab-col .sub{color:var(--muted);font-size:12.5px;margin-bottom:12px}
+.stat{display:flex;justify-content:space-between;align-items:baseline;padding:7px 0;border-bottom:1px dashed var(--border);font-size:13.5px}
+.stat:last-child{border-bottom:0}
+.stat span{color:var(--muted)}.stat b{font-variant-numeric:tabular-nums;font-weight:600}
+.stat .ok{color:var(--emerald)}.stat .warn{color:var(--amber)}.stat .no{color:var(--rose)}
+.lab-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.hint{margin-top:10px;padding:9px 11px;border-radius:10px;background:color-mix(in srgb,var(--amber) 10%,transparent);border:1px solid color-mix(in srgb,var(--amber) 30%,transparent);font-size:12.5px;color:var(--muted)}
+.hint code{color:var(--text)}
+.console{border-top:1px solid var(--border);background:var(--bg2)}
+.console-head{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--border);font-size:12.5px;color:var(--muted)}
+.prog{flex:1;height:6px;border-radius:999px;background:var(--surface2);overflow:hidden}
+.prog i{display:block;height:100%;width:0;background:var(--grad);transition:width .5s}
+.log{margin:0;padding:12px 16px;height:220px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:var(--muted)}
+.log .k{color:var(--cyan)}.log .e{color:var(--rose)}.log .g{color:var(--emerald)}.log .w{color:var(--amber)}
+.md{padding:14px 18px;font-size:13.5px;max-height:420px;overflow:auto}
+.md h2{font-size:15px;margin:14px 0 8px}.md h3{font-size:14px;margin:10px 0 6px}.md table{width:100%;border-collapse:collapse;font-size:12.5px}
+.md th,.md td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left}.md th{color:var(--dim);font-weight:600}
+.md code{background:var(--surface2);padding:1px 5px;border-radius:5px}.md ul{padding-left:18px}
+.collapsed{display:none}
+
+footer{padding:26px 0 40px;color:var(--dim);font-size:12.5px;display:flex;gap:16px;flex-wrap:wrap}
+footer a{color:var(--muted);text-decoration:none}
+footer a:hover{color:var(--text)}
+
+.toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:var(--bg2);border:1px solid var(--border2);color:var(--text);
+  padding:10px 16px;border-radius:12px;font-size:13.5px;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:.25s;z-index:50}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+
+@keyframes rot{to{transform:rotate(360deg)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes shimmer{to{background-position:-200% 0}}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+@media (max-width:1100px){
+  .workbench{grid-template-columns:1fr}.hero{grid-template-columns:1fr}.lab-grid{grid-template-columns:1fr}.lab-col{border-right:0;border-bottom:1px solid var(--border)}
+  .steps{grid-template-columns:repeat(2,1fr)}.meters{grid-template-columns:1fr 1fr}.topbar .tag{display:none}
+}
+@media (max-width:640px){.options{grid-template-columns:1fr 1fr}.hero h1{font-size:28px}.title{font-size:24px}.wrap{padding:0 14px}.topbar .wrap{height:auto;padding:10px 14px;flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div class="bg"></div>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="/">
+      <span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"><path d="M4 6h16M4 12h11M4 18h13"/></svg></span>
+      <span class="wordmark">mini<i>·</i>xtract</span>
+      <span class="tag">article extraction studio · English · فارسی · 日本語</span>
+    </a>
+    <div class="spacer"></div>
+    <div class="pills">
+      <span class="pill" id="pillModel" title="Active model"><span class="dot" id="dotModel"></span>model <b>…</b></span>
+      <span class="pill" id="pillData" title="Cached training pages"><span class="dot" id="dotData"></span>data <b>…</b></span>
+      <span class="pill" id="pillJob" title="Background job"><span class="dot" id="dotJob"></span><b id="pillJobText">idle</b></span>
+    </div>
+    <button class="iconbtn" id="themeBtn" title="Toggle theme" aria-label="Toggle theme"></button>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <div>
+      <h1>Turn any news page into a <em>clean article</em>.</h1>
+      <p>Paste HTML, drop files or give a URL. mini·xtract finds the title, authors, publication date and body text locally on your CPU — with native handling for Persian (Jalali dates, RTL) and Japanese (eras, &lt;br&gt; paragraphs).</p>
+    </div>
+    <div class="steps" id="steps">
+      <div class="step"><small>1 · install</small><span>pip install</span><span class="dot ok" id="stInstall"></span></div>
+      <div class="step"><small>2 · data</small><span id="stDataTxt">download</span><span class="dot" id="stData"></span></div>
+      <div class="step"><small>3 · train</small><span id="stTrainTxt">train model</span><span class="dot" id="stTrain"></span></div>
+      <div class="step"><small>4 · extract</small><span>use it here</span><span class="dot ok"></span></div>
+    </div>
+  </section>
+
+  <section class="workbench">
+    <!-- INPUT -->
+    <div class="panel">
+      <div class="panel-head">
+        <h2><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>Input</h2>
+        <div class="spacer"></div>
+        <div class="seg" id="inTabs">
+          <button data-tab="url">URL</button><button data-tab="paste" class="on">Paste HTML</button><button data-tab="files">Files</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div id="tab-url" class="collapsed">
+          <div class="field">
+            <input class="input" id="url" placeholder="https://example.org/news/2026/…​" spellcheck="false">
+            <button class="btn" id="fetchBtn"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>Fetch</button>
+          </div>
+          <p style="color:var(--dim);font-size:12.5px;margin:10px 0 0">The page is fetched by this mini·xtract process (max 5 MB, 20 s) and extracted locally.</p>
+        </div>
+        <div id="tab-paste">
+          <textarea class="input" id="html" placeholder="Paste raw HTML here…" spellcheck="false"></textarea>
+        </div>
+        <div id="tab-files" class="collapsed">
+          <div class="drop" id="drop">
+            <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+            <div><b>Drop HTML files</b> or click to choose · several files are processed as a batch</div>
+          </div>
+          <input type="file" id="file" accept=".html,.htm,.xhtml,.txt,text/html" multiple hidden>
+          <div class="files" id="files"></div>
+        </div>
+        <div class="options">
+          <label>Language
+            <select class="input" id="lang"><option value="">Detect automatically</option><option value="en">English</option><option value="fa">فارسی</option><option value="ja">日本語</option></select>
+          </label>
+          <label>Model
+            <select class="input" id="model"><option value="auto">Auto · best available</option><option value="trained">Trained model</option><option value="smoke">Smoke model</option><option value="heuristic">Heuristic only</option></select>
+          </label>
+          <label class="check"><input type="checkbox" id="md" checked> Markdown</label>
+        </div>
+        <div class="chips">
+          <span style="color:var(--dim);font-size:12px;align-self:center">Try an example:</span>
+          <button class="chip" lang="en" data-ex="en">English</button>
+          <button class="chip" lang="fa" data-ex="fa">فارسی</button>
+          <button class="chip" lang="ja" data-ex="ja">日本語</button>
+        </div>
+        <div style="margin-top:14px">
+          <button class="btn primary wide" id="extractBtn"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-14 9V3z"/></svg>Extract article<span style="opacity:.6;font-weight:500;font-size:12px">Ctrl ↵</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- OUTPUT -->
+    <div class="panel">
+      <div class="panel-head">
+        <h2><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 19.5A2.5 2.5 0 0 0 6.5 22H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15z"/></svg>Result</h2>
+        <div class="spacer"></div>
+        <div class="seg" id="outTabs">
+          <button data-tab="text" class="on">Article</button><button data-tab="md">Markdown</button><button data-tab="json">JSON</button><button data-tab="blocks">Blocks</button>
+        </div>
+      </div>
+      <div id="out" class="collapsed"></div>
+      <div id="placeholder" class="empty">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/></svg>
+        <div>Nothing extracted yet — pick an example or paste HTML.</div>
+      </div>
+      <div id="skeleton" class="collapsed"><div class="skel t"></div><div class="skel s"></div><div class="skel" style="height:8px;margin-top:24px"></div><div class="skel" style="height:8px"></div><div class="skel" style="height:8px;width:80%"></div><div class="skel" style="height:8px"></div><div class="skel" style="height:8px;width:60%"></div></div>
+    </div>
+  </section>
+
+  <!-- BATCH -->
+  <section class="panel" id="batchPanel" style="display:none;margin-bottom:18px">
+    <div class="panel-head">
+      <h2><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Batch <span class="badge" id="batchCount">0</span></h2>
+      <div class="spacer"></div>
+      <button class="btn small" id="exportBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16"/></svg>Export JSON</button>
+      <button class="btn small ghost" id="clearBatch">Clear</button>
+    </div>
+    <div style="overflow:auto"><table class="table" id="batchTable">
+      <thead><tr><th>File</th><th>Lang</th><th>Title</th><th>Authors</th><th>Date</th><th>Words</th><th>Article</th><th>Conf.</th></tr></thead>
+      <tbody></tbody></table></div>
+  </section>
+
+  <!-- LAB -->
+  <section class="panel lab">
+    <div class="panel-head">
+      <h2><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6.3L4.7 18a2 2 0 0 0 1.8 3h11a2 2 0 0 0 1.8-3L14 9.3V3M7 15h10"/></svg>Model &amp; data</h2>
+      <div class="spacer"></div>
+      <span class="badge" id="ver">v?</span>
+    </div>
+    <div class="lab-grid">
+      <div class="lab-col">
+        <h3><span class="num">1</span>Data</h3>
+        <div class="sub">Gold-labelled news pages (NewsXLM, en/fa/ja) + live RSS pages. Cached files are kept and only re-downloaded if a check fails.</div>
+        <div id="dataStats"></div>
+        <div class="lab-actions">
+          <button class="btn primary small" id="dlBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16"/></svg>Download data</button>
+          <button class="btn small" id="verifyBtn">Verify cache</button>
+        </div>
+        <div class="hint" id="dataHint">Budget: 400 pages per language, at most 600 MB transferred. Re-running never downloads a verified page again.</div>
+      </div>
+      <div class="lab-col">
+        <h3><span class="num">2</span>Model</h3>
+        <div class="sub">Gradient-boosted trees (LightGBM) over text-block features, exported to a NumPy runtime.</div>
+        <div id="modelStats"></div>
+        <div class="lab-actions">
+          <button class="btn primary small" id="trainBtn"><svg viewBox="0 0 24 24"><path d="M5 3l14 9-14 9V3z"/></svg>Train model</button>
+        </div>
+        <div class="hint" id="mlHint" style="display:none">Training needs the ML extras: <code>pip install -e ".[ml,data]"</code></div>
+      </div>
+      <div class="lab-col">
+        <h3><span class="num">3</span>Report</h3>
+        <div class="sub">Model card and the evaluation table written by the last training run.</div>
+        <div class="md" id="report"><span style="color:var(--dim)">No report yet — train a model to see per-field accuracy.</span></div>
+      </div>
+    </div>
+    <div class="console">
+      <div class="console-head"><span class="dot" id="conDot"></span><span id="conLabel">console</span><div class="prog"><i id="progBar"></i></div><span id="progTxt" class="mono-x"></span></div>
+      <pre class="log" id="log">ready.</pre>
+    </div>
+  </section>
+
+  <footer>
+    <span>mini·xtract <span id="footVer"></span> · runs entirely on this machine · nothing leaves your browser except the pages you ask it to fetch</span>
+    <span style="flex:1"></span>
+    <a href="https://github.com/pale-john1960/mini-xtract" target="_blank" rel="noopener">GitHub</a>
+    <a href="/api/status" target="_blank">status API</a>
+  </footer>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const LANG = {en:"English", fa:"فارسی", ja:"日本語", ar:"العربية", zh:"中文", ru:"Русский"};
+  let status = null, current = null, batch = [], timer = null, lastLogLen = 0;
+
+  // ---------- theme
+  const sun = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  const moon = '<svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+  const setTheme = (t) => { document.documentElement.dataset.theme = t; localStorage.setItem("mx-theme", t); $("#themeBtn").innerHTML = t === "dark" ? sun : moon; };
+  setTheme(localStorage.getItem("mx-theme") || "dark");
+  $("#themeBtn").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+
+  // ---------- api helpers
+  async function api(path, body) {
+    const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)} : undefined);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `${r.status} ${r.statusText}`);
+    return j;
+  }
+  let toastT;
+  function toast(msg, ok = true) { const t = $("#toast"); t.textContent = msg; t.style.borderColor = ok ? "" : "var(--rose)"; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2200); }
+  async function copy(text) { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Copy failed", false); } }
+  function download(name, text, type = "application/json") { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+  const fmtBytes = (b) => b > 1e9 ? (b/1e9).toFixed(2)+" GB" : b > 1e6 ? (b/1e6).toFixed(1)+" MB" : Math.round(b/1e3)+" KB";
+  const fmtDate = (iso) => iso ? `<b>${esc(iso)}</b>` : "<b>—</b>";
+  function calendarBadge(raw) {
+    if (!raw) return "";
+    if (/[۰-۹٠-٩]/.test(raw)) return `<span class="badge amber" title="Converted from a Persian/Arabic calendar date">calendar → Gregorian</span>`;
+    if (/[年月日令和昭和平成]/.test(raw)) return `<span class="badge amber" title="Converted from a Japanese-era date">Japanese date → ISO</span>`;
+    return "";
+  }
+  function meter(label, value, text, cls) {
+    const pct = Math.max(0, Math.min(1, value)) * 100;
+    return `<div class="meter"><small><span>${label}</span><b>${text}</b></small><div class="bar"><i class="${cls}" style="width:${pct}%"></i></div></div>`;
+  }
+  const confCls = (p) => p >= 0.8 ? "good" : p >= 0.5 ? "" : "low";
+
+  // ---------- tabs
+  function seg(id, fn) { $$("#" + id + " button").forEach((b) => b.onclick = () => { $$("#" + id + " button").forEach((x) => x.classList.remove("on")); b.classList.add("on"); fn(b.dataset.tab); }); }
+  seg("inTabs", (t) => { ["url","paste","files"].forEach((k) => $("#tab-" + k).classList.toggle("collapsed", k !== t)); if (t === "paste") $("#html").focus(); });
+  let outTab = "text";
+  seg("outTabs", (t) => { outTab = t; renderOutput(); });
+
+  // ---------- status
+  function renderStatus() {
+    if (!status) return;
+    $("#ver").textContent = "v" + status.version; $("#footVer").textContent = status.version;
+    const m = status.model, d = status.data;
+    const kind = m.active || "heuristic";
+    $("#pillModel b").textContent = kind; $("#pillModel .dot").className = "dot " + (kind === "trained" ? "ok" : kind === "smoke" ? "warn" : "");
+    const pages = (d.newsxlm.pages || {}), total = Object.values(pages).reduce((a, b) => a + b, 0) + (d.rss.pages || 0);
+    $("#pillData b").textContent = total ? `${total} pages` : "none"; $("#pillData .dot").className = "dot " + (total ? "ok" : "");
+    const j = status.job;
+    $("#pillJobText").textContent = j ? (j.state === "running" ? j.kind + "…" : j.kind + " " + j.state) : "idle";
+    $("#dotJob").className = "dot " + (j ? (j.state === "running" ? "run" : j.state === "failed" ? "err" : "ok") : "");
+    // steps
+    $("#stData").className = "dot " + (total ? "ok" : "warn"); $("#stDataTxt").textContent = total ? `${total} pages` : "download";
+    $("#stTrain").className = "dot " + (kind === "trained" ? "ok" : "warn"); $("#stTrainTxt").textContent = kind === "trained" ? "trained" : "train model";
+    if (m.kind === "smoke" && kind !== "trained") toast("Only the smoke model is installed — download data and train for real accuracy.");
+    // model select
+    const sel = $("#model");
+    sel.querySelector('[value="trained"]').disabled = m.kind !== "trained";
+    sel.querySelector('[value="smoke"]').disabled = !m.path || m.kind === "heuristic";
+    // data stats
+    const nx = pages.en || 0, nf = pages.fa || 0, nj = pages.ja || 0;
+    $("#dataStats").innerHTML = `
+      <div class="stat"><span>NewsXLM · English</span><b class="${nx ? "ok" : ""}">${nx} pages</b></div>
+      <div class="stat"><span>NewsXLM · فارسی</span><b class="${nf ? "ok" : ""}">${nf} pages</b></div>
+      <div class="stat"><span>NewsXLM · 日本語</span><b class="${nj ? "ok" : ""}">${nj} pages</b></div>
+      <div class="stat"><span>RSS pages / labelled</span><b>${d.rss.pages || 0} / ${d.rss.labels || 0}</b></div>
+      <div class="stat"><span>Transferred / budget</span><b>${(d.newsxlm.traffic_mb || 0)} MB / 600 MB</b></div>
+      <div class="stat"><span>Cache on disk</span><b>${fmtBytes(d.bytes || 0)}</b></div>`;
+    const heads = Object.entries(m.heads || {});
+    $("#modelStats").innerHTML = `
+      <div class="stat"><span>Active model</span><b class="${kind === "trained" ? "ok" : kind === "smoke" ? "warn" : ""}">${kind}</b></div>
+      <div class="stat"><span>Created</span><b>${m.created ? esc(m.created.slice(0, 16).replace("T", " ")) : "—"}</b></div>
+      <div class="stat"><span>Size</span><b>${m.bytes ? fmtBytes(m.bytes) : "—"}</b></div>
+      ${heads.map(([h, v]) => `<div class="stat"><span>head · ${h}</span><b>${v.trees} trees · ${v.features} feats</b></div>`).join("")}`;
+    $("#mlHint").style.display = status.extras.lightgbm ? "none" : "";
+    // report: model card + results
+    const rep = [];
+    if (status.model_card) rep.push(status.model_card);
+    if (status.results) rep.push(status.results.replace(/^# .*$/m, "").trim());
+    $("#report").innerHTML = rep.length ? md(rep.join("\n\n")) : '<span style="color:var(--dim)">No report yet — train a model to see per-field accuracy.</span>';
+    const trainedSel = sel.value;
+    if (trainedSel === "trained" && m.kind !== "trained") sel.value = "auto";
+  }
+  async function refreshStatus() { try { status = await api("/api/status"); renderStatus(); } catch (e) { toast("status: " + e.message, false); } }
+
+  // ---------- markdown (tiny: headings, tables, lists, inline code/bold)
+  function md(src) {
+    const lines = esc(src).split("\n"); let out = "", inT = false, inL = false;
+    const inline = (s) => s.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    for (const l of lines) {
+      if (/^\|/.test(l)) {
+        if (/^\|[\s:|-]+\|?\s*$/.test(l)) continue;
+        if (!inT) { out += "<table>"; inT = true; }
+        const cells = l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        const isHead = /^\|.*\|/.test(lines[lines.indexOf(l) + 1] || "") && /^\|\s*-{2,}/.test(lines[lines.indexOf(l) + 1] || "");
+        out += `<tr>${cells.map((c) => (isHead ? "<th>" : "<td>") + inline(c) + (isHead ? "</th>" : "</td>")).join("")}</tr>`;
+        continue;
+      }
+      if (inT) { out += "</table>"; inT = false; }
+      if (/^#{1,4} /.test(l)) { out += `<h3>${inline(l.replace(/^#+ /, ""))}</h3>`; continue; }
+      if (/^- /.test(l)) { if (!inL) { out += "<ul>"; inL = true; } out += `<li>${inline(l.slice(2))}</li>`; continue; }
+      if (inL) { out += "</ul>"; inL = false; }
+      if (l.trim()) out += `<p>${inline(l)}</p>`;
+    }
+    if (inT) out += "</table>"; if (inL) out += "</ul>";
+    return out;
+  }
+
+  // ---------- extraction
+  function request() {
+    const lang = $("#lang").value || undefined, model = $("#model").value || "auto", markdown = $("#md").checked;
+    const tab = $$("#inTabs button.on")[0].dataset.tab;
+    if (tab === "url") { const u = $("#url").value.trim(); if (!u) throw new Error("Enter a URL"); return {url: u, lang, model, markdown, blocks: true}; }
+    if (tab === "files") { const f = files[0]; if (!f) throw new Error("Choose or drop HTML files"); return {html_b64: f.b64, name: f.name, lang, model, markdown, blocks: true}; }
+    const html = $("#html").value; if (!html.trim()) throw new Error("Paste some HTML first"); return {html, lang, model, markdown, blocks: true};
+  }
+  async function run() {
+    let req; try { req = request(); } catch (e) { toast(e.message, false); return; }
+    $("#extractBtn").disabled = true; $("#placeholder").classList.add("collapsed"); $("#out").classList.add("collapsed"); $("#skeleton").classList.remove("collapsed");
+    try {
+      const r = await api("/api/extract", req); current = r;
+      $("#skeleton").classList.add("collapsed"); $("#out").classList.remove("collapsed"); renderOutput();
+      if (req.name && files.length > 1) addToBatch(req.name, r);
+    } catch (e) { $("#skeleton").classList.add("collapsed"); $("#placeholder").classList.remove("collapsed"); toast(e.message, false); }
+    finally { $("#extractBtn").disabled = false; }
+  }
+  $("#extractBtn").onclick = run;
+  $("#fetchBtn").onclick = run;
+  $("#url").addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+  document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") run(); });
+  $$(".chip[data-ex]").forEach((b) => b.onclick = async () => {
+    $$("#inTabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === "paste"));
+    ["url","paste","files"].forEach((k) => $("#tab-" + k).classList.toggle("collapsed", k !== "paste"));
+    $("#html").value = await (await fetch("/api/examples/" + b.dataset.ex + ".html")).text(); run();
+  });
+
+  function renderOutput() {
+    if (!current) return;
+    const r = current, lang = r.language || "en", art = r.isArticle;
+    const authors = (r.authors || []).length ? `<span class="authors">${r.authors.map((a) => `<span class="author" dir="auto">${esc(a)}</span>`).join("")}</span>` : "<b>—</b>";
+    const head = `
+      <div class="result-head">
+        <div class="kicker">
+          <span class="badge lang">${esc(LANG[lang] || lang)}</span>
+          ${r.dir === "rtl" ? '<span class="badge">RTL</span>' : ""}
+          <span class="badge ${art ? "ok" : "no"}">${art ? "article" : "not an article"} · ${Math.round((r.isArticleConfidence ?? 0) * 100)}%</span>
+          ${r.debug?.method && r.debug.method !== "heuristic" ? `<span class="badge">${esc(r.modelRequested || "")}</span>` : '<span class="badge">heuristic</span>'}
+          <span class="badge">${r.elapsedMs} ms</span>
+          <span style="flex:1"></span>
+          <button class="btn small ghost" data-copy="text">Copy text</button>
+          <button class="btn small ghost" data-copy="json">Copy JSON</button>
+          <button class="btn small ghost" data-dl="json">Download</button>
+        </div>
+        <h1 class="title" dir="auto">${esc(r.title || "Untitled")}</h1>
+        <div class="meta">
+          <span class="kv"><svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>${authors}</span>
+          <span class="kv"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>${fmtDate(r.publishedAt)}${r.publishedAtRaw && r.publishedAtRaw.slice(0, 10) !== r.publishedAt ? `&nbsp;<span style="color:var(--dim)" dir="auto">${esc(r.publishedAtRaw)}</span>` : ""}${r.dateApproximate ? '<span class="badge amber" title="Tabular Islamic calendar; may differ by a day">approx.</span>' : ""}</span>
+          ${calendarBadge(r.publishedAtRaw)}
+          ${r.siteName ? `<span class="kv">${esc(r.siteName)}</span>` : ""}
+          ${r.url ? `<span class="kv" style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.url)}">${esc(r.url)}</span>` : ""}
+        </div>
+        <div class="meters">
+          ${meter("Body confidence", r.bodyConfidence ?? 0, Math.round((r.bodyConfidence ?? 0) * 100) + "%", confCls(r.bodyConfidence ?? 0))}
+          ${meter("Article likelihood", r.isArticleConfidence ?? 0, Math.round((r.isArticleConfidence ?? 0) * 100) + "%", confCls(r.isArticleConfidence ?? 0))}
+          ${meter("Blocks kept", (r.debug?.blocks ? (r.debug.selected || 0) / r.debug.blocks : 0), `${r.debug?.selected || 0} / ${r.debug?.blocks || 0}`, (r.debug?.containerP ?? 0) >= 0.8 ? "good" : "")}
+        </div>
+      </div>`;
+    let body = "";
+    if (outTab === "text") {
+      const paras = (r.bodyText || "").split(/\n{2,}/).map((p) => {
+        const t = p.trim(); if (!t) return "";
+        if (t.split("\n").length > 1) return `<p>${t.split("\n").map(esc).join("<br>")}</p>`;
+        const h = (r.blocks || []).find((b) => b.text && t.startsWith(b.text.slice(0, 40)));
+        return h && h.heading ? `<h${Math.min(6, h.heading + 1)}>${esc(t)}</h${Math.min(6, h.heading + 1)}>` : `<p>${esc(t)}</p>`;
+      }).join("");
+      body = `<div class="article" lang="${esc(lang)}" dir="auto">${paras || '<p style="color:var(--dim)">No article body detected on this page.</p>'}${(r.images || []).length ? `<div class="cap">${r.images.length} image(s) in the article</div>` : ""}</div>`;
+    } else if (outTab === "md") {
+      body = `<pre class="mono">${esc(r.markdown || "")}</pre>`;
+    } else if (outTab === "json") {
+      const j = {...r}; delete j.blocks;
+      body = `<pre class="mono">${esc(JSON.stringify(j, null, 2))}</pre>`;
+    } else {
+      const bl = (r.blocks || []);
+      body = `<div class="blocks" lang="${esc(lang)}">${bl.length ? bl.map((b) => `
+        <div class="blk ${b.selected ? "sel" : ""}"><div class="p"><span>${(b.p * 100).toFixed(0).padStart(3)}%</span><div class="bar"><i class="${b.p >= 0.5 ? "good" : b.p >= 0.2 ? "mid" : "low"}" style="width:${b.p * 100}%"></i></div></div>
+        <div class="tx"><small>${esc(b.tag)}·${b.words}w</small>${esc(b.text)}</div></div>`).join("") : '<div class="empty">No blocks.</div>'}</div>`;
+    }
+    $("#out").innerHTML = head + body;
+    $$("#out [data-copy]").forEach((b) => b.onclick = () => copy(b.dataset.copy === "text" ? current.bodyText : JSON.stringify(current, null, 2)));
+    $$("#out [data-dl]").forEach((b) => b.onclick = () => download((current.title || "article").slice(0, 60).replace(/[^\w\-]+/g, "_") + ".json", JSON.stringify(current, null, 2)));
+  }
+
+  // ---------- files / batch
+  const drop = $("#drop"), file = $("#file"); let files = [];
+  drop.onclick = () => file.click();
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); addFiles(e.dataTransfer.files); };
+  file.onchange = () => addFiles(file.files);
+  async function addFiles(list) {
+    for (const f of list) {
+      const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result.split(",")[1]); fr.readAsDataURL(f); });
+      files.push({name: f.name, b64, size: f.size});
+    }
+    renderFiles();
+    if (files.length) { batch = []; $("#batchPanel").style.display = files.length > 1 ? "" : "none"; renderBatch(); if (files.length > 1) await runBatch(); else await run(); }
+  }
+  function renderFiles() { $("#files").innerHTML = files.map((f, i) => `<div class="file"><span class="name">${esc(f.name)}</span><span class="st">${fmtBytes(f.size)}</span><button class="btn small ghost" data-i="${i}">remove</button></div>`).join(""); $$("#files button").forEach((b) => b.onclick = () => { files.splice(+b.dataset.i, 1); renderFiles(); }); }
+  async function runBatch() {
+    const lang = $("#lang").value || undefined, model = $("#model").value || "auto", markdown = $("#md").checked;
+    for (const f of files) {
+      setRow(f.name, "running", "");
+      try { const r = await api("/api/extract", {html_b64: f.b64, lang, model, markdown}); addToBatch(f.name, r); if (f === files[0]) { current = r; $("#placeholder").classList.add("collapsed"); $("#out").classList.remove("collapsed"); renderOutput(); } }
+      catch (e) { setRow(f.name, "failed", e.message); }
+    }
+    toast(`Batch finished: ${batch.length} page(s)`);
+  }
+  function addToBatch(name, r) { batch = batch.filter((b) => b.name !== name); batch.push({name, r}); renderBatch(); }
+  function setRow(name, st, msg) { const tr = document.createElement("tr"); tr.dataset.name = name; tr.innerHTML = `<td colspan="8" style="color:var(--muted)">${esc(name)} — ${esc(st)} ${esc(msg)}</td>`; const old = $(`#batchTable tr[data-name="${CSS.escape(name)}"]`); if (old) old.replaceWith(tr); else $("#batchTable tbody").prepend(tr); }
+  function renderBatch() {
+    const tb = $("#batchTable tbody"); tb.innerHTML = "";
+    for (const {name, r} of batch) {
+      const tr = document.createElement("tr"); tr.dataset.name = name;
+      tr.innerHTML = `<td class="t" title="${esc(name)}">${esc(name)}</td><td><span class="tagx">${esc(r.language || "?")}</span></td><td class="t" dir="auto" title="${esc(r.title || "")}">${esc(r.title || "—")}</td>
+        <td dir="auto">${esc((r.authors || []).join(", ") || "—")}</td><td class="mono-x">${esc(r.publishedAt || "—")}</td><td class="mono-x">${r.wordCount}</td>
+        <td>${r.isArticle ? '<span class="badge ok">yes</span>' : '<span class="badge no">no</span>'}</td><td class="mono-x">${Math.round((r.bodyConfidence || 0) * 100)}%</td>`;
+      tb.prepend(tr);
+    }
+    $("#batchCount").textContent = batch.length;
+  }
+  $("#exportBtn").onclick = () => download("minixtract_batch.json", JSON.stringify(batch.map(({name, r}) => ({file: name, ...r, blocks: undefined})), null, 2));
+  $("#clearBatch").onclick = () => { batch = []; files = []; renderFiles(); renderBatch(); $("#batchPanel").style.display = "none"; };
+
+  // ---------- jobs
+  async function startJob(kind) {
+    try { await api("/api/job/" + kind, {}); lastLogLen = 0; $("#log").textContent = ""; pollJob(); } catch (e) { toast(e.message, false); }
+  }
+  $("#dlBtn").onclick = () => startJob("download");
+  $("#trainBtn").onclick = () => startJob("train");
+  $("#verifyBtn").onclick = () => startJob("verify");
+  const colorize = (l) => { const s = esc(l); if (/Traceback|Error|failed/.test(l)) return `<span class="e">${s}</span>`; if (/done|saved|ok=/.test(l)) return `<span class="g">${s}</span>`; if (/^\[/.test(l)) return `<span class="k">${s}</span>`; if (/budget|caps|holdout/.test(l)) return `<span class="w">${s}</span>`; return s; };
+  async function pollJob() {
+    clearTimeout(timer);
+    try {
+      const {job} = await api("/api/job"); status.job = job;
+      if (job) {
+        $("#conDot").className = "dot " + (job.state === "running" ? "run" : job.state === "failed" ? "err" : "ok");
+        $("#conLabel").textContent = `${job.kind} · ${job.state}${job.label ? " · " + job.label : ""} · ${job.elapsed}s`;
+        $("#progBar").style.width = (job.progress * 100) + "%"; $("#progTxt").textContent = job.state === "running" ? Math.round(job.progress * 100) + "%" : "";
+        if (job.lines.length !== lastLogLen) { lastLogLen = job.lines.length; $("#log").innerHTML = job.lines.map(colorize).join("\n"); $("#log").scrollTop = $("#log").scrollHeight; }
+        if (job.state === "failed") toast(job.error || "job failed", false);
+      }
+      ["dlBtn","trainBtn","verifyBtn"].forEach((id) => $("#" + id).disabled = !!(job && job.state === "running"));
+      if (job && job.state === "running") timer = setTimeout(pollJob, 1200); else await refreshStatus();
+    } catch { timer = setTimeout(pollJob, 3000); }
+  }
+
+  // ---------- boot
+  (async () => {
+    await refreshStatus(); pollJob();
+    $$("#inTabs button")[1].click();
+    $("#html").value = await (await fetch("/api/examples/en.html")).text();
+    run();
+  })();
+})();
+</script>
+</body>
+</html>

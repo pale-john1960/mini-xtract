@@ -314,7 +314,7 @@ def decide_is_article(an: Analysis, body_words: int, n_paras: int, model: Model 
 
 
 # ---------------------------------------------------------------- public API
-def extract(html, url=None, model=None, lang=None, with_markdown: bool = False) -> dict | None:
+def extract(html, url=None, model=None, lang=None, with_markdown: bool = False, with_blocks: bool = False) -> dict | None:
     """Extract a structured article from HTML. `model=False` forces the heuristic path (no model file).
 
     Returns a dict with the reference-compatible keys isArticle, title, authors, publishedAt, bodyText,
@@ -357,11 +357,17 @@ def extract(html, url=None, model=None, lang=None, with_markdown: bool = False) 
         "wordCount": words,
         "description": page.meta_first("description", "og:description", "twitter:description"),
         "siteName": page.site_name or None,
+        "images": [im for b in chosen for im in b.images if im.get("src")][:30],
         "debug": {"method": info.get("method"), "container": info.get("container_tag"), "blocks": len(an.blocks),
-                  "selected": len(chosen)},
+                  "selected": len(chosen), "containerP": info.get("container_p")},
     }
     if with_markdown:
         from .render import to_markdown
 
-        result["markdown"] = to_markdown(chosen, meta["title"])
+        result["markdown"] = to_markdown(chosen, meta["title"], url)
+    if with_blocks:
+        sel = {id(b) for b in chosen}
+        result["blocks"] = [{"i": b.idx, "tag": b.tag, "words": b.words, "linkDensity": round(b.link_density, 2),
+                             "heading": b.heading_level, "selected": id(b) in sel, "p": round(float(post[i]), 3),
+                             "text": b.text[:220]} for i, b in enumerate(an.blocks) if b.words]
     return result

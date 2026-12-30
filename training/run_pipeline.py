@@ -1,7 +1,7 @@
-"""One-command pipeline: crawl (optional) -> labels -> features -> train -> evaluate.
+"""Pipeline steps shared by the CLI and the web UI.
 
-  python -m training.run_pipeline --config configs/smoke.yaml
-  python -m training.run_pipeline --config configs/full.yaml --skip-crawl   # after NewsXLM download
+  do_download(cfg, log)          NewsXLM subset (cached, budgeted) + RSS pages + silver labels
+  do_train(cfg, log, holdout)    features -> LightGBM heads -> model.json.gz -> evaluation
 """
 from __future__ import annotations
 
@@ -10,56 +10,89 @@ import json
 from pathlib import Path
 
 from .config import load as load_config
-from .dataset import build
+from .dataset import build, registrable
 from .evaluate import evaluate, to_markdown
 from .silver import label_index
-from .train import main as train_main
+
+
+def do_download(cfg: dict, log=print, rss: bool = True) -> dict:
+    sys_path = Path(__file__).resolve().parents[1]
+    import sys
+
+    if str(sys_path) not in sys.path:
+        sys.path.insert(0, str(sys_path))
+    from . import newsxlm
+
+    cache = cfg["data"]["raw_dir"]
+    log("verifying cached NewsXLM pages …")
+    newsxlm.verify(cache, log=log)
+    res = newsxlm.download(langs=tuple(cfg["crawl"]["langs"]), max_per_lang=cfg["newsxlm"]["max_per_lang"],
+                           max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
+                           delay=cfg["newsxlm"].get("delay", 1.0), log=log)
+    if rss:
+        from .feeds import crawl
+
+        log("crawling RSS feeds for extra pages …")
+        crawl(langs=cfg["crawl"]["langs"], out_dir=cache, per_feed=cfg["crawl"]["per_feed"], delay=cfg["crawl"]["delay"])
+        log("labelling RSS pages …")
+        label_index(cache)
+    return res
+
+
+def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = True) -> dict:
+    sys_path = Path(__file__).resolve().parents[1]
+    import sys
+
+    if str(sys_path) not in sys.path:
+        sys.path.insert(0, str(sys_path))
+    from .train import main as train_main
+
+    labels, raw = cfg["data"]["labels"], cfg["data"]["raw_dir"]
+    log(f"building feature rows from {labels} …")
+    counts = build(labels, raw, cfg["data"]["features_dir"])
+    if not counts.get("block"):
+        raise RuntimeError("no labelled pages yet — run the download first")
+    hosts = sorted({registrable(json.loads(l).get("host") or "") for lp in str(labels).split(",") if Path(lp).exists()
+                    for l in Path(lp).read_text(encoding="utf-8").split("\n") if l.strip()})
+    hold = []
+    if holdout and len(hosts) >= 4:
+        k = max(2, round(1 / holdout))
+        hold = hosts[::k]
+    args = ["--data", cfg["data"]["features_dir"], "--out", cfg["model_path"]]
+    if hold:
+        args += ["--exclude-groups", ",".join(hold)]
+        log(f"holdout sites: {', '.join(hold)}")
+    log("training LightGBM heads …")
+    rc = train_main(args)
+    if rc:
+        raise RuntimeError("training failed (see log)")
+    out = {"model": cfg["model_path"], "holdout": hold, "rows": counts}
+    if evaluate_after:
+        log("evaluating …")
+        sections = []
+        if hold:
+            df = evaluate(labels, raw, cfg["model_path"], hosts=hold)
+            sections.append("## Held-out sites (never seen in training): " + ", ".join(hold) + "\n\n" + to_markdown(df))
+        df_all = evaluate(labels, raw, cfg["model_path"])
+        sections.append("## All labelled pages\n\n" + to_markdown(df_all))
+        md = "\n\n".join(sections)
+        Path("benchmarks").mkdir(exist_ok=True)
+        Path("benchmarks/RESULTS.md").write_text("# mini-xtract results\n\n" + md + "\n", encoding="utf-8")
+        log(md)
+    return out
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
-    ap.add_argument("--skip-crawl", action="store_true")
-    ap.add_argument("--skip-labels", action="store_true")
-    ap.add_argument("--skip-eval", action="store_true")
-    ap.add_argument("--holdout", type=float, default=0.34,
-                    help="fraction of sites held out for evaluation (0 = train on everything, evaluate in-sample)")
+    ap.add_argument("--skip-crawl", action="store_true", help="download NewsXLM only (no RSS crawl)")
+    ap.add_argument("--skip-download", action="store_true")
+    ap.add_argument("--holdout", type=float, default=0.34)
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
-    raw = cfg["data"]["raw_dir"]
-    labels = cfg["data"]["labels"]
-    if not args.skip_crawl:
-        from .feeds import crawl
-
-        crawl(langs=cfg["crawl"]["langs"], out_dir=raw, per_feed=cfg["crawl"]["per_feed"], delay=cfg["crawl"]["delay"])
-    if not args.skip_labels:
-        label_index(raw)
-    build(labels, raw, cfg["data"]["features_dir"])
-    # deterministic site-level holdout: every k-th site (sorted) is never used for training
-    from .dataset import registrable
-
-    hosts = sorted({registrable(json.loads(l).get("host") or "") for l in Path(labels).read_text(encoding="utf-8").split("\n") if l.strip()})
-    holdout = []
-    if args.holdout and len(hosts) >= 4:
-        k = max(2, round(1 / args.holdout))
-        holdout = hosts[::k]
-    train_args = ["--config", args.config] if args.config else []
-    if holdout:
-        train_args += ["--exclude-groups", ",".join(holdout)]
-    rc = train_main(train_args)
-    if rc:
-        return rc
-    if not args.skip_eval:
-        sections = []
-        if holdout:
-            df = evaluate(labels, raw, cfg["model_path"], hosts=holdout, by_host=True)
-            sections.append("## Held-out sites (never seen in training): " + ", ".join(holdout) + "\n\n" + to_markdown(df))
-        df_all = evaluate(labels, raw, cfg["model_path"])
-        sections.append("## All labelled pages (in-sample for the training sites)\n\n" + to_markdown(df_all))
-        md = "\n\n".join(sections)
-        print(md)
-        Path("benchmarks").mkdir(exist_ok=True)
-        Path("benchmarks/RESULTS.md").write_text("# mini-xtract results\n\n" + md + "\n", encoding="utf-8")
+    if not args.skip_download:
+        do_download(cfg, rss=not args.skip_crawl)
+    do_train(cfg, holdout=args.holdout)
     return 0
 
 
