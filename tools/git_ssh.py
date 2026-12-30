@@ -50,9 +50,13 @@ chan.settimeout(0.0)
 
 stdin, stdout, stderr = sys.stdin.buffer, sys.stdout.buffer, sys.stderr.buffer
 eof = False
+pending = b""
+CHUNK = 1 << 15
 while True:
     rlist = [chan] + ([] if eof else [stdin])
-    r, _, _ = select.select(rlist, [], [], 1.0)
+    r, _, _ = select.select(rlist, [], [], 0.5)
+    # always drain the channel first (the server blocks on progress output otherwise)
+    got_data = False
     if chan in r:
         try:
             data = chan.recv(1 << 16)
@@ -61,19 +65,27 @@ while True:
         if data:
             stdout.write(data)
             stdout.flush()
+            got_data = True
     while chan.recv_stderr_ready():
         data = chan.recv_stderr(1 << 16)
         if not data:
             break
         stderr.write(data)
         stderr.flush()
-    if not eof and stdin in r:
-        data = stdin.read1(1 << 16) if hasattr(stdin, "read1") else os.read(stdin.fileno(), 1 << 16)
+    # push pending bytes while the remote window allows
+    while pending and chan.send_window_size > 0:
+        n = chan.send(pending[:CHUNK])
+        pending = pending[n:]
+        if n == 0:
+            break
+    if not eof and not pending and stdin in r:
+        data = stdin.read1(CHUNK) if hasattr(stdin, "read1") else os.read(stdin.fileno(), CHUNK)
         if data:
-            chan.sendall(data)
+            pending += data
         else:
-            chan.shutdown_write()
             eof = True
+    if eof and not pending and not chan.eof_sent:
+        chan.shutdown_write()
     if chan.exit_status_ready() and chan.eof_received and not chan.recv_ready():
         break
 
