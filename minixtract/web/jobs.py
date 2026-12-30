@@ -14,7 +14,8 @@ class Job:
     def __init__(self, kind: str, log_dir: Path):
         self.id = f"{int(time.time()*1000):x}-{kind}"
         self.kind = kind
-        self.state = "running"          # running | done | failed
+        self.state = "running"          # running | stopping | stopped | done | failed
+        self.stop = threading.Event()   # set by cancel(); long loops check it between steps
         self.progress = 0.0
         self.label = ""
         self.error: str | None = None
@@ -37,13 +38,19 @@ class Job:
                 self._file.write(msg + "\n")
                 self._file.flush()
 
+    def cancel(self):
+        self.stop.set()
+        if self.state == "running":
+            self.state = "stopping"
+            self.label = "stopping after the current step…"
+
     def set_progress(self, frac: float, label: str = ""):
         self.progress = max(0.0, min(1.0, frac))
         if label:
             self.label = label
 
-    def finish(self, error: str | None = None):
-        self.state = "failed" if error else "done"
+    def finish(self, error: str | None = None, stopped: bool = False):
+        self.state = "failed" if error else ("stopped" if stopped else "done")
         self.error = error
         self.finished = time.time()
         if self._file:
@@ -66,6 +73,7 @@ class Job:
 
     def to_dict(self) -> dict:
         return {"id": self.id, "kind": self.kind, "state": self.state, "progress": round(self.progress, 3),
+                "cancellable": self.state == "running",
                 "label": self.label, "error": self.error, "started": self.started, "finished": self.finished,
                 "elapsed": round((self.finished or time.time()) - self.started, 1), "lines": list(self.lines)}
 
@@ -79,6 +87,12 @@ class JobManager:
 
     def running(self) -> bool:
         return self._job is not None and self._job.state == "running"
+
+    def cancel(self) -> bool:
+        if self.running():
+            self._job.cancel()
+            return True
+        return False
 
     def status(self) -> dict | None:
         j = self._job

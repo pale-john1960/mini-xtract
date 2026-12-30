@@ -99,7 +99,7 @@ def train_head(df: pd.DataFrame, head: str, cfg: dict, seed: int = 42) -> tuple[
     return head_obj, metrics
 
 
-def main(argv=None):
+def main(argv=None, should_stop=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
     ap.add_argument("--data", default=None, help="features dir (overrides config)")
@@ -117,6 +117,9 @@ def main(argv=None):
     trained, report = {}, {}
     holdout_groups = set()
     for head in heads:
+        if should_stop and should_stop():
+            print("stopped by user — saving the heads trained so far")
+            break
         df = load_rows(data_dir, "block" if head == "body" else head)
         if args.exclude_groups:
             excl = {g.strip() for g in args.exclude_groups.split(",") if g.strip()}

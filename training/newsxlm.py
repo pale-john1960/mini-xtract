@@ -79,16 +79,36 @@ def _open(url: str):
     return _FS().open(_hf_path(url) or url, "rb", block_size=8 * 2**20)
 
 
+def _status_of(exc: BaseException) -> int | None:
+    """Dig an HTTP status out of an exception chain (aiohttp uses .status, requests .status_code, ...)."""
+    cur, seen = exc, set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        for attr in ("status", "status_code", "code"):
+            v = getattr(cur, attr, None)
+            if isinstance(v, int) and 100 <= v < 600:
+                return v
+        cur = getattr(cur, "__cause__", None)
+    m = re.search(r"\b([45]\d\d)\b", str(exc))
+    return int(m.group(1)) if m else None
+
+
 def _classify(exc: Exception) -> tuple[str, int]:
-    """(kind, seconds to wait): rate | missing | network | other."""
-    text = f"{exc}".lower()
-    cause = getattr(exc, "__cause__", None)
-    status = getattr(cause, "status", None) or getattr(cause, "code", None)
-    if status == 429 or "429" in text or "too many requests" in text or "rate limit" in text:
+    """(kind, seconds to wait): rate | missing | auth | forbidden | server | network | other."""
+    text = f"{type(exc).__name__}: {exc}".lower()
+    st = _status_of(exc)
+    name = type(exc).__name__.lower()
+    if st == 429 or "429" in text or "too many requests" in text or "rate limit" in text:
         return "rate", 30
-    if status == 404 or "filenotfounderror" in type(exc).__name__.lower() and "resolve" in text and "429" not in text:
+    if st == 404 or "entrynotfound" in name or "filenotfounderror" in name:
         return "missing", 0
-    if isinstance(cause, TimeoutError) or "timed out" in text or "connection" in text:
+    if st == 401:
+        return "auth", 0
+    if st == 403:
+        return "forbidden", 0
+    if st is not None and 500 <= st < 600:
+        return "server", 20
+    if st is None and any(w in text for w in ("timed out", "timeout", "connection", "incomplete read", "reset by peer")):
         return "network", 15
     return "other", 10
 
@@ -190,7 +210,7 @@ def label_counts(cache: Cache) -> Counter:
 
 def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), max_per_lang: int = 400,
              max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print, retries: int = 4,
-             progress=None, max_shards: int = 0, stall_limit: int = 40) -> dict:
+             progress=None, max_shards: int = 0, stall_limit: int = 40, should_stop=None) -> dict:
     """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB."""
     cache = Cache(cache_dir)
     state = _load_state(cache)
@@ -213,6 +233,9 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             break
         if url in state["done_shards"]:
             continue
+        if should_stop and should_stop():
+            log("stopped by user — everything cached so far is kept; click Download data again anytime")
+            break
         if all(counts[l] >= max_per_lang for l in langs):
             log("all per-language caps reached")
             break
@@ -229,16 +252,21 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
                 break
             except Exception as e:  # noqa: BLE001
                 kind, wait = _classify(e)
-                if kind == "missing":
-                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]} is gone (404) — skipping")
+                detail = f"{type(e).__name__}: {str(e)[:140]}"
+                if kind in ("missing", "auth", "forbidden"):
+                    hint = " (this dataset is public; if your network needs a proxy/token, set HF_TOKEN)" if kind != "missing" else ""
+                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} ({detail}){hint} — skipping")
                     gone = True
                     break
                 if attempt < retries - 1:
                     hint = " (set the HF_TOKEN environment variable to raise the limit)" if kind == "rate" else ""
-                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error — retry {attempt+1}/{retries-1} in {wait}s{hint}")
-                    time.sleep(wait)
+                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error ({detail}) — retry {attempt+1}/{retries-1} in {wait}s{hint}")
+                    for _ in range(wait * 2):
+                        if should_stop and should_stop():
+                            break
+                        time.sleep(0.5)
                 else:
-                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error — will retry on the next download run")
+                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error ({detail}) — will retry on the next download run")
         if gone:
             state.setdefault("missing_shards", []).append(url)
             _save_state(cache, state)
@@ -277,6 +305,9 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             f"total={dict((l, counts[l]) for l in langs)}")
         report(sum(min(counts[l], max_per_lang) for l in langs) / target, f"shard {i+1}/{len(urls)}")
         time.sleep(delay)
+        if should_stop and should_stop():
+            log("stopped by user — everything cached so far is kept; click Download data again anytime")
+            break
     result = {"pages": {l: counts[l] for l in langs}, "traffic_mb": round(state["traffic_bytes"] / 1e6, 1),
               "shards_done": len(state["done_shards"]), "failed_shards": len(state.get("failed_shards", {})),
               "labels": str(cache.root / NS / "labels.jsonl")}

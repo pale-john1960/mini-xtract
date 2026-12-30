@@ -76,6 +76,7 @@ def model_info() -> dict:
     info = {"kind": "trained" if trained else ("smoke" if smoke else "heuristic"),
             "active": "trained" if trained else "heuristic", "smoke_available": smoke is not None,
             "path": str(path) if path else None,
+            "file": ("minixtract/models/model.json.gz" if trained else "minixtract/models/smoke.json.gz") if path else None,
             "heads": {}, "created": None, "bytes": path.stat().st_size if path else 0}
     if path:
         try:
@@ -239,6 +240,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/extract":
                 self._json(extract_request(self._body(), self.cache_dir))
+            elif path == "/api/job/cancel":
+                ok = self.jobs.cancel()
+                self._json({"cancelled": ok} if ok else {"error": "no running job"}, 200 if ok else 409)
             elif path in ("/api/job/download", "/api/job/train", "/api/job/verify"):
                 kind = path.rsplit("/", 1)[-1]
                 from .tasks import make_task

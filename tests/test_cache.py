@@ -150,3 +150,21 @@ def test_download_reports_progress_and_skips(tmp_path):
     assert res["pages"] == {"en": 2}
     assert any("no target rows" in l for _, l in marks)      # the empty shard is logged, not silent
     assert marks[-1][0] == 0.4                                # fraction = pages/target (the caller maps it into the job bar)
+
+
+def test_download_can_be_stopped(tmp_path):
+    rows = [_page("en", i) for i in range(6)]
+    shard = tmp_path / "0000.parquet"
+    _write_shard(shard, rows)
+    cache_dir = tmp_path / "cache"
+    state = {"n": 0}
+
+    def stop_after_first_page():
+        state["n"] += 1
+        return state["n"] > 1
+
+    logs = []
+    res = newsxlm.download(langs=("en",), max_per_lang=10, cache_dir=str(cache_dir), shards=[str(shard)],
+                           delay=0, log=logs.append, should_stop=stop_after_first_page)
+    assert res["pages"]["en"] == 6                       # the in-flight shard finished, then it stopped
+    assert any("stopped by user" in m for m in logs)

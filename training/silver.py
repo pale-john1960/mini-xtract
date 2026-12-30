@@ -172,7 +172,7 @@ def silver_labels(html: str | bytes, url: str | None, lang: str | None = None, w
     return labels
 
 
-def label_index(out_dir="data/cache", limit_per_lang=None, log=print, progress=None) -> dict:
+def label_index(out_dir="data/cache", limit_per_lang=None, log=print, progress=None, should_stop=None) -> dict:
     """Label every cached RSS page (consensus bodies take ~1 s/page); writes <cache>/rss/labels.jsonl."""
     from pathlib import Path
 

@@ -20,6 +20,7 @@ def make_task(kind: str, cache_dir: Path, jobs):
         sys.path.insert(0, str(root))
 
     def run(job):
+        stopped = job.stop.is_set
         cfg = _cfg()
         cfg["data"]["raw_dir"] = str(cache_dir)
         cfg["data"]["labels"] = f"{cache_dir}/rss/labels.jsonl,{cache_dir}/newsxlm/labels.jsonl"
@@ -30,7 +31,11 @@ def make_task(kind: str, cache_dir: Path, jobs):
 
             job.set_progress(0.01, "starting download")
             with jobs.redirect(job):
-                do_download(cfg, log=job.log, progress=lambda f, l="": job.set_progress(f, l or "downloading"))
+                do_download(cfg, log=job.log, progress=lambda f, l="": job.set_progress(f, l or "downloading"),
+                            should_stop=stopped)
+            if stopped():
+                job.finish(stopped=True)
+                return
             job.set_progress(1.0, "data ready")
         elif kind == "train":
             try:
@@ -42,7 +47,10 @@ def make_task(kind: str, cache_dir: Path, jobs):
 
             job.set_progress(0.05, "building features")
             with jobs.redirect(job):
-                out = do_train(cfg, log=job.log, holdout=0.34)
+                out = do_train(cfg, log=job.log, holdout=0.34, should_stop=stopped)
+            if stopped():
+                job.finish(stopped=True)
+                return
             job.set_progress(1.0, "model trained")
             job.log(f"model saved: {out['model']}")
         elif kind == "verify":

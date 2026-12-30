@@ -97,7 +97,7 @@ def parse_feed(data: bytes) -> list[dict]:
 
 
 def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=True, feeds=None, timeout=15,
-          max_pages=None, log=print, progress=None) -> dict:
+          max_pages=None, log=print, progress=None, should_stop=None) -> dict:
     """Download up to `per_feed` articles per feed for each language into the cache.
     Pages already in the cache (verified by size/sha) are never downloaded again."""
     cache = Cache(out_dir)
@@ -127,7 +127,13 @@ def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=
 
     for lang in langs or list(feeds_all):
         n_ok = 0
+        if should_stop and should_stop():
+            log("stopped by user — cached pages are kept")
+            break
         for feed in feeds_all.get(lang, []):
+            if should_stop and should_stop():
+                log("stopped by user — cached pages are kept")
+                break
             tick()
             try:
                 items = parse_feed(http_get(feed, timeout))
@@ -138,6 +144,8 @@ def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=
                 url = it["url"]
                 if url in seen:
                     continue
+                if should_stop and should_stop():
+                    break
                 seen.add(url)
                 if max_pages and n_total >= max_pages:
                     break

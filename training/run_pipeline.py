@@ -15,7 +15,7 @@ from .evaluate import evaluate, to_markdown
 from .silver import label_index
 
 
-def do_download(cfg: dict, log=print, rss: bool = True, progress=None) -> dict:
+def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_stop=None) -> dict:
     sys_path = Path(__file__).resolve().parents[1]
     import sys
 
@@ -41,7 +41,7 @@ def do_download(cfg: dict, log=print, rss: bool = True, progress=None) -> dict:
     return res
 
 
-def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = True) -> dict:
+def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = True, should_stop=None) -> dict:
     sys_path = Path(__file__).resolve().parents[1]
     import sys
 
@@ -65,11 +65,11 @@ def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = 
         args += ["--exclude-groups", ",".join(hold)]
         log(f"holdout sites: {', '.join(hold)}")
     log("training LightGBM heads …")
-    rc = train_main(args)
+    rc = train_main(args, should_stop=should_stop)
     if rc:
         raise RuntimeError("training failed (see log)")
     out = {"model": cfg["model_path"], "holdout": hold, "rows": counts}
-    if evaluate_after:
+    if evaluate_after and not (should_stop and should_stop()):
         log("evaluating …")
         sections = []
         if hold:

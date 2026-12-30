@@ -388,7 +388,7 @@ footer a:hover{color:var(--text)}
       </div>
     </div>
     <div class="console">
-      <div class="console-head"><span class="dot" id="conDot"></span><span id="conLabel">console</span><div class="prog"><i id="progBar"></i></div><span id="progTxt" class="mono-x"></span></div>
+      <div class="console-head"><span class="dot" id="conDot"></span><span id="conLabel">console</span><div class="prog"><i id="progBar"></i></div><span id="progTxt" class="mono-x"></span><button class="btn small danger" id="stopBtn" style="display:none">■ Stop</button></div>
       <pre class="log" id="log">ready.</pre>
     </div>
   </section>
@@ -464,6 +464,7 @@ footer a:hover{color:var(--text)}
     // steps
     $("#stData").className = "dot " + (total ? "ok" : "warn"); $("#stDataTxt").textContent = total ? `${total} pages` : "download";
     $("#stTrain").className = "dot " + (kind === "trained" ? "ok" : "warn"); $("#stTrainTxt").textContent = kind === "trained" ? "trained" : "train model";
+    $("#modelStats").innerHTML += `<div class="stat"><span>Saved to</span><b style="font-family:var(--mono);font-size:12px">${m.file ? esc(m.file) : "—"}</b></div>`;
     if (m.kind === "smoke" && kind !== "trained") toast("Only the smoke model is installed — download data and train for real accuracy.");
     // model select
     const sel = $("#model");
@@ -644,6 +645,8 @@ footer a:hover{color:var(--text)}
   $("#clearBatch").onclick = () => { batch = []; files = []; renderFiles(); renderBatch(); $("#batchPanel").style.display = "none"; };
 
   // ---------- jobs
+  let polls = 0;
+  $("#stopBtn").onclick = async () => { try { await api("/api/job/cancel", {}); } catch (e) { toast(e.message, false); } };
   async function startJob(kind) {
     try { await api("/api/job/" + kind, {}); lastLogLen = 0; $("#log").textContent = ""; pollJob(); } catch (e) { toast(e.message, false); }
   }
@@ -657,14 +660,18 @@ footer a:hover{color:var(--text)}
       const {job} = await api("/api/job"); status.job = job;
       if (job) {
         $("#rateHint").style.display = (job.lines || []).some((l) => /rate error|429|Too Many Requests/i.test(l)) ? "" : "none";
-        $("#conDot").className = "dot " + (job.state === "running" ? "run" : job.state === "failed" ? "err" : "ok");
+        $("#conDot").className = "dot " + (job.state === "running" ? "run" : job.state === "failed" ? "err" : job.state === "stopping" ? "warn" : "ok");
         $("#conLabel").textContent = `${job.kind} · ${job.state}${job.label ? " · " + job.label : ""} · ${job.elapsed}s`;
+        $("#stopBtn").style.display = job.state === "running" ? "" : "none";
         $("#progBar").style.width = (job.progress * 100) + "%"; $("#progTxt").textContent = job.state === "running" ? Math.round(job.progress * 100) + "%" : "";
         if (job.lines.length !== lastLogLen) { lastLogLen = job.lines.length; $("#log").innerHTML = job.lines.map(colorize).join("\n"); $("#log").scrollTop = $("#log").scrollHeight; }
         if (job.state === "failed") toast(job.error || "job failed", false);
       }
       ["dlBtn","trainBtn","verifyBtn"].forEach((id) => $("#" + id).disabled = !!(job && job.state === "running"));
-      if (job && job.state === "running") timer = setTimeout(pollJob, 1200); else await refreshStatus();
+      if (job && job.state === "running") {
+        if (++polls % 5 === 0) refreshStatus();          // live data-panel updates during the job
+        timer = setTimeout(pollJob, 1200);
+      } else await refreshStatus();
     } catch { timer = setTimeout(pollJob, 3000); }
   }
 
