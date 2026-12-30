@@ -369,7 +369,7 @@ footer a:hover{color:var(--text)}
           <button class="btn primary small" id="dlBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16"/></svg>Download data</button>
           <button class="btn small" id="verifyBtn">Verify cache</button>
         </div>
-        <div class="hint" id="dataHint">Budget: 400 pages per language, at most 600 MB transferred. Re-running never downloads a verified page again.</div>
+        <div class="hint" id="dataHint">400 pages per language; 600 MB is a transfer cap (bandwidth), not the training-set size — the cached training data itself is a few dozen MB. Nothing is downloaded twice: every file is verified and skipped on reruns.</div>
         <div class="hint" style="display:none;border-color:color-mix(in srgb,var(--cyan) 35%,transparent)" id="rateHint">Hugging Face rate-limited the download — it retries automatically and resumes where it stopped. To raise the limit, create a free token at huggingface.co/settings/tokens and set <code>HF_TOKEN</code> before starting the server.</div>
       </div>
       <div class="lab-col">

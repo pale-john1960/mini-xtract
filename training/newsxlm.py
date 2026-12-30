@@ -51,32 +51,50 @@ def _hf_path(url: str) -> str | None:
     return f"hf://datasets/{m.group(1)}@{unquote(m.group(2))}/{unquote(m.group(3))}"
 
 
-_FS = None
+_HTTPS_FS = None
+_HF_FS = None
 
 
-def _fs():
-    """One shared filesystem instance (revision/metadata resolution happens once, not per shard)."""
-    global _FS
-    if _FS is None:
+def _transport() -> str:
+    """'https' (default — plain range reads on the resolve endpoint, the path that works everywhere)
+    or 'hf' (huggingface_hub's HfFileSystem client; set MINIXTRACT_TRANSPORT=hf to try it)."""
+    return os.environ.get("MINIXTRACT_TRANSPORT", "https").strip().lower()
+
+
+def _https_fs():
+    global _HTTPS_FS
+    if _HTTPS_FS is None:
+        import fsspec
+
         tok = os.environ.get("HF_TOKEN")
-        try:
-            from huggingface_hub import HfFileSystem
-
-            _FS = HfFileSystem(token=tok or None)
-        except ImportError:
-            import fsspec
-
-            headers = {"Authorization": f"Bearer {tok}"} if tok else None
-            _FS = fsspec.filesystem("https", headers=headers)
-    return _FS
+        headers = {"Authorization": f"Bearer {tok}"} if tok else None
+        _HTTPS_FS = fsspec.filesystem("https", headers=headers)
+    return _HTTPS_FS
 
 
-def _open(url: str):
-    """Random-access handle for a parquet shard. Prefers huggingface_hub's HfFileSystem (auth + CDN + retries);
-    falls back to plain fsspec HTTPS with an optional HF_TOKEN header."""
-    if "://" not in url:
+def _hf_fs():
+    global _HF_FS
+    if _HF_FS is None:
+        from huggingface_hub import HfFileSystem
+
+        _HF_FS = HfFileSystem(token=os.environ.get("HF_TOKEN") or None)
+    return _HF_FS
+
+
+def _open(url: str, log=print):
+    """Random-access handle for a parquet shard. Local paths go straight to open()."""
+    if not url.startswith(("http://", "https://")):
+        log(f"open (local file): {url}")
         return open(url, "rb")
-    return _fs().open(_hf_path(url) or url, "rb", block_size=8 * 2**20)
+    if _transport() == "hf":
+        try:
+            hf = _hf_path(url)
+            log(f"open [transport=hf]: {hf or url}")
+            return _hf_fs().open(hf or url, "rb", block_size=8 * 2**20)
+        except ImportError:
+            log("MINIXTRACT_TRANSPORT=hf but huggingface_hub is not installed — falling back to https")
+    log(f"open [transport=https]: {url}")
+    return _https_fs().open(url, "rb", block_size=8 * 2**20)
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -113,17 +131,22 @@ def _classify(exc: Exception) -> tuple[str, int]:
     return "other", 10
 
 
-def shard_records(url: str, langs: set[str]) -> tuple[list[dict], int]:
+def shard_records(url: str, langs: set[str], log=print) -> tuple[list[dict], int]:
     """Return (rows in `langs`, bytes of html+annotations read) for one parquet shard (URL or local path)."""
     import pyarrow.parquet as pq
 
     out, nbytes = [], 0
-    with _open(url) as fh:
+    with _open(url, log=log) as fh:
         pf = pq.ParquetFile(fh)
+        log(f"  shard: {pf.metadata.num_rows} rows in {pf.metadata.num_row_groups} row group(s); "
+            f"scanning language column for {sorted(langs)}")
         for rg in range(pf.metadata.num_row_groups):
             lang_col = pf.read_row_group(rg, columns=["language"]).column("language").to_pylist()
-            if not any(l in langs for l in lang_col):
+            hit = {l: lang_col.count(l) for l in langs if lang_col.count(l)}
+            if not hit:
+                log(f"  row group {rg+1}/{pf.metadata.num_row_groups}: no wanted languages — skipped")
                 continue
+            log(f"  row group {rg+1}/{pf.metadata.num_row_groups}: {hit} wanted rows — reading html+annotations")
             tbl = pf.read_row_group(rg, columns=COLUMNS)
             for row in tbl.to_pylist():
                 if row["language"] not in langs:
@@ -212,7 +235,8 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
              max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print, retries: int = 4,
              progress=None, max_shards: int = 0, stall_limit: int = 40, should_stop=None) -> dict:
     """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB."""
-    cache = Cache(cache_dir)
+    cache = Cache(cache_dir, log=lambda m: log(f"  {m}"))
+    log(f"transport: {_transport()}  (MINIXTRACT_TRANSPORT=hf switches to the huggingface_hub client)")
     state = _load_state(cache)
     langs = list(langs)
     counts = label_counts(cache)
@@ -249,7 +273,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
         recs, nbytes, gone = None, 0, False
         for attempt in range(max(1, retries)):
             try:
-                recs, nbytes = shard_records(url, wanted)
+                recs, nbytes = shard_records(url, wanted, log=log)
                 break
             except Exception as e:  # noqa: BLE001
                 kind, wait = _classify(e)
@@ -303,13 +327,15 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             if cache.has(key):
                 counts[l] += 1
                 continue
-            cache.put(f"{NS}/{key}", r["html"].encode("utf-8"), origin=url,
-                      meta={"lang": l, "url": r["url"], "site": r["site"]})
-            new_rows.append(label_row(key, r))
-            counts[l] += 1
+            if cache.put(f"{NS}/{key}", r["html"].encode("utf-8"), origin=url,
+                         meta={"lang": l, "url": r["url"], "site": r["site"]}):
+                new_rows.append(label_row(key, r))
+                counts[l] += 1
         _append_labels(cache, new_rows)
         state["done_shards"][url] = {"rows": len(recs), "bytes": nbytes}
         _save_state(cache, state)
+        log(f"  state saved: shards done {len(state['done_shards'])}, traffic {state['traffic_bytes']/1e6:.1f} MB, "
+            f"pages on disk {dict((l, counts[l]) for l in langs)}")
         log(f"[{i+1}/{len(urls)}] +{len(new_rows)} pages ({time.time()-t0:.1f}s, traffic {state['traffic_bytes']/1e6:.0f} MB) "
             f"total={dict((l, counts[l]) for l in langs)}")
         report(sum(min(counts[l], max_per_lang) for l in langs) / target, f"shard {i+1}/{len(urls)}")

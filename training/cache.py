@@ -21,7 +21,8 @@ def sha256(data: bytes) -> str:
 
 
 class Cache:
-    def __init__(self, root: str | Path = "data/cache"):
+    def __init__(self, root: str | Path = "data/cache", log=None):
+        self.log = log or (lambda m: None)
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.manifest_path = self.root / "manifest.json"
@@ -58,6 +59,7 @@ class Cache:
         digest = sha256(data)
         fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".tmp-")
         try:
+            self.log(f"cache: writing {Path(tmp).name} → {p.relative_to(self.root)} ({len(data):,} B raw)")
             with os.fdopen(fd, "wb") as f:
                 if compress:
                     with gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as gz:
@@ -65,6 +67,7 @@ class Cache:
                 else:
                     f.write(data)
             os.replace(tmp, p)
+            self.log(f"cache: saved {p.relative_to(self.root)} ← {p.stat().st_size:,} B gz (sha256 {digest[:10]}, from {origin or 'local'})")
         except Exception:
             try:
                 os.unlink(tmp)

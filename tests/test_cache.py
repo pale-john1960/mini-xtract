@@ -122,16 +122,18 @@ def test_error_classification_and_retry(tmp_path, monkeypatch):
     real = newsxlm.shard_records
     calls = {"n": 0}
 
-    def flaky(url, langs):
+    def flaky(url, langs=None, log=None, **kw):
         calls["n"] += 1
         raise FileNotFoundError("429 Too Many Requests")
 
     monkeypatch.setattr(newsxlm, "shard_records", flaky)
+    monkeypatch.setenv("MINIXTRACT_RETRY_SCALE", "0")
     res = newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(cache_dir), shards=[str(shard)],
                            delay=0, retries=3, log=lambda m: None)
     assert calls["n"] == 3 and res["failed_shards"] == 1
     # next run: shard state keeps it pending; with the real reader it downloads
     monkeypatch.setattr(newsxlm, "shard_records", real)
+    monkeypatch.setenv("MINIXTRACT_RETRY_SCALE", "0")
     res2 = newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(cache_dir), shards=[str(shard)],
                             delay=0, log=lambda m: None)
     assert res2["pages"] == {"en": 2}
@@ -170,28 +172,6 @@ def test_download_can_be_stopped(tmp_path):
     assert any("stopped by user" in m for m in logs)
 
 
-def test_open_uses_shared_filesystem(monkeypatch):
-    """Regression: _open() must call the factory (a NoneType call here is the bug the user hit on every shard)."""
-    import io
-
-    from training import newsxlm
-
-    calls = {}
-
-    class FakeFS:
-        def open(self, path, mode="rb", **kw):
-            calls["path"] = path
-            return io.BytesIO(b"x")
-
-    newsxlm._FS = FakeFS()
-    try:
-        f = newsxlm._open("https://huggingface.co/datasets/a/b/resolve/refs%2Fconvert%2Fparquet/default/train/0000.parquet")
-        f.read()
-        assert calls["path"] == "hf://datasets/a/b@refs/convert/parquet/default/train/0000.parquet"
-    finally:
-        newsxlm._FS = None
-
-
 def test_download_fails_fast_on_repeating_errors(tmp_path, monkeypatch):
     rows = [_page("en", i) for i in range(2)]
     shards = []
@@ -200,14 +180,47 @@ def test_download_fails_fast_on_repeating_errors(tmp_path, monkeypatch):
         _write_shard(pth, rows)
         shards.append(str(pth))
 
-    def boom(url, langs):
+    def boom(url, langs=None, log=None, **kw):
         raise TypeError("'NoneType' object is not callable")
 
     monkeypatch.setattr(newsxlm, "shard_records", boom)
     logs = []
     try:
+        monkeypatch.setenv("MINIXTRACT_RETRY_SCALE", "0")
         newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(tmp_path / "c"), shards=shards,
                          delay=0, retries=3, log=logs.append)
         raise AssertionError("expected RuntimeError")
     except RuntimeError as e:
         assert "same error repeats" in str(e) and "NoneType" in str(e)
+
+
+def test_open_transports(monkeypatch, tmp_path):
+    import io
+
+    from training import newsxlm
+
+    # local path -> builtin open
+    p = tmp_path / "x.parquet"
+    pq.write_table(pa.table({"a": [1]}), p)
+    with newsxlm._open(str(p), log=lambda m: None) as fh:
+        fh.seek(0)
+
+    # https (default) -> shared https fs, URL passed unchanged
+    calls = {}
+
+    class FakeFS:
+        def open(self, path, mode="rb", **kw):
+            calls["path"] = path
+            return io.BytesIO(b"x")
+
+    monkeypatch.setattr(newsxlm, "_HTTPS_FS", FakeFS())
+    url = "https://huggingface.co/datasets/a/b/resolve/refs%2Fconvert%2Fparquet/default/train/0000.parquet"
+    newsxlm._open(url, log=lambda m: None).read()
+    assert calls["path"] == url  # no hf:// rewriting on the default transport
+
+    # hf transport -> rewritten path
+    monkeypatch.setattr(newsxlm, "_HF_FS", FakeFS())
+    monkeypatch.setenv("MINIXTRACT_TRANSPORT", "hf")
+    newsxlm._open(url, log=lambda m: None).read()
+    assert calls["path"] == "hf://datasets/a/b@refs/convert/parquet/default/train/0000.parquet"
+    monkeypatch.delenv("MINIXTRACT_TRANSPORT")

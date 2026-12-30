@@ -114,8 +114,11 @@ def data_info(cache_dir: Path) -> dict:
     rss_pages = sum(1 for l in idx.read_text(encoding="utf-8").split("\n") if l.strip()) if idx.exists() else 0
     lp = cache_dir / "rss" / "labels.jsonl"
     rss_labels = sum(1 for l in lp.read_text(encoding="utf-8").split("\n") if l.strip()) if lp.exists() else 0
-    info["rss"] = {"pages": rss_pages, "labels": rss_labels}
-    info["bytes"] = cache.stats("newsxlm/")["stored_bytes"] + cache.stats("rss/")["stored_bytes"]
+    nx_stored = cache.stats("newsxlm/")["stored_bytes"]
+    rss_stored = cache.stats("rss/")["stored_bytes"]
+    info["rss"] = {"pages": rss_pages, "labels": rss_labels, "stored_bytes": rss_stored}
+    info["newsxlm"]["stored_bytes"] = nx_stored
+    info["bytes"] = nx_stored + rss_stored
     return info
 
 
