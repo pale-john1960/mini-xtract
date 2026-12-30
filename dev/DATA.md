@@ -18,6 +18,15 @@ All sources are public. Nothing raw is committed to the repository (`data/` is g
   removed and re-fetched on the next download. Finished shards are skipped; per-language caps
   (`newsxlm.max_per_lang`, default 400) and a traffic budget (`newsxlm.max_mb`, default 600) keep it under 1 GB.
 
+## Troubleshooting the download
+- `429 / Too Many Requests` (surfaced as `FileNotFoundError` by the HTTPS layer): Hugging Face rate-limits
+  anonymous downloads. The loader now retries with backoff and resumes from the cache on the next run; to raise
+  the limit set `HF_TOKEN` (free token: huggingface.co/settings/tokens) before starting, e.g.
+  `HF_TOKEN=hf_xxx python -m minixtract.web`.
+- The transport prefers `huggingface_hub`'s `HfFileSystem` (auth + CDN + its own retries) and falls back to plain
+  HTTPS. Shards that keep failing are recorded in `data/cache/newsxlm/state.json` (`failed_shards`) and retried
+  on the next run; 404 shards are recorded as `missing_shards` and skipped.
+
 ## Full training recipe
 ```bash
 pip install -e ".[ml,data,baselines]"

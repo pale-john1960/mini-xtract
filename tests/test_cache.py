@@ -89,3 +89,49 @@ def test_newsxlm_verify_refetches_only_broken_pages(tmp_path):
     res2 = newsxlm.download(langs=("ja",), max_per_lang=3, cache_dir=str(cache_dir), shards=[str(shard)], delay=0, log=lambda m: None)
     assert res2["pages"] == {"ja": 3}
     assert len(Cache(cache_dir).keys("newsxlm/")) == 3
+
+
+def test_error_classification_and_retry(tmp_path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from training import newsxlm
+
+    # classification
+    class _C(Exception):
+        def __init__(self, status):
+            self.status = status
+
+    e429 = FileNotFoundError("429 Too Many Requests")
+    e429.__cause__ = _C(429)
+    e404 = FileNotFoundError(".../resolve/.../0003.parquet")
+    e404.__cause__ = _C(404)
+    assert newsxlm._classify(e429)[0] == "rate" and newsxlm._classify(e429)[1] > 0
+    assert newsxlm._classify(e404)[0] == "missing"
+    assert newsxlm._classify(OSError("connection timed out"))[0] == "network"
+    # hf:// path conversion
+    assert newsxlm._hf_path("https://huggingface.co/datasets/a/b/resolve/refs%2Fconvert%2Fparquet/default/train/0003.parquet") == \
+        "hf://datasets/a/b@refs/convert/parquet/default/train/0003.parquet"
+
+    # a shard that keeps failing ends up in failed_shards and the run continues
+    rows = [_page("en", i) for i in range(2)]
+    shard = tmp_path / "0000.parquet"
+    _write_shard(shard, rows)
+    cache_dir = tmp_path / "cache"
+
+    real = newsxlm.shard_records
+    calls = {"n": 0}
+
+    def flaky(url, langs):
+        calls["n"] += 1
+        raise FileNotFoundError("429 Too Many Requests")
+
+    monkeypatch.setattr(newsxlm, "shard_records", flaky)
+    res = newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(cache_dir), shards=[str(shard)],
+                           delay=0, retries=3, log=lambda m: None)
+    assert calls["n"] == 3 and res["failed_shards"] == 1
+    # next run: shard state keeps it pending; with the real reader it downloads
+    monkeypatch.setattr(newsxlm, "shard_records", real)
+    res2 = newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(cache_dir), shards=[str(shard)],
+                            delay=0, log=lambda m: None)
+    assert res2["pages"] == {"en": 2}

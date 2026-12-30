@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -40,16 +41,48 @@ def list_shards(repo: str) -> list[str]:
     return [f["url"] for f in data.get("parquet_files", [])]
 
 
-def _open(url: str):
-    if "://" in url:
-        import fsspec
+def _hf_path(url: str) -> str | None:
+    """https://huggingface.co/datasets/{repo}/resolve/{rev}/{file} -> hf://datasets/{repo}@{rev}/{file}"""
+    m = re.match(r"https://huggingface\.co/datasets/([^/]+/[^/]+)/resolve/([^/]+)/(.+)$", url)
+    if not m:
+        return None
+    from urllib.parse import unquote
 
-        headers = {}
-        tok = os.environ.get("HF_TOKEN")
-        if tok:
-            headers["Authorization"] = f"Bearer {tok}"
-        return fsspec.filesystem("https", headers=headers or None).open(url, "rb", block_size=8 * 2**20)
-    return open(url, "rb")
+    return f"hf://datasets/{m.group(1)}@{unquote(m.group(2))}/{unquote(m.group(3))}"
+
+
+def _open(url: str):
+    """Random-access handle for a parquet shard. Prefers huggingface_hub's HfFileSystem (auth + CDN + retries);
+    falls back to plain fsspec HTTPS with an optional HF_TOKEN header."""
+    if "://" not in url:
+        return open(url, "rb")
+    tok = os.environ.get("HF_TOKEN")
+    try:
+        from huggingface_hub import HfFileSystem
+
+        hf = _hf_path(url)
+        if hf:
+            return HfFileSystem(token=tok or None).open(hf, "rb")
+    except ImportError:
+        pass
+    import fsspec
+
+    headers = {"Authorization": f"Bearer {tok}"} if tok else None
+    return fsspec.filesystem("https", headers=headers).open(url, "rb", block_size=8 * 2**20)
+
+
+def _classify(exc: Exception) -> tuple[str, int]:
+    """(kind, seconds to wait): rate | missing | network | other."""
+    text = f"{exc}".lower()
+    cause = getattr(exc, "__cause__", None)
+    status = getattr(cause, "status", None) or getattr(cause, "code", None)
+    if status == 429 or "429" in text or "too many requests" in text or "rate limit" in text:
+        return "rate", 30
+    if status == 404 or "filenotfounderror" in type(exc).__name__.lower() and "resolve" in text and "429" not in text:
+        return "missing", 0
+    if isinstance(cause, TimeoutError) or "timed out" in text or "connection" in text:
+        return "network", 15
+    return "other", 10
 
 
 def shard_records(url: str, langs: set[str]) -> tuple[list[dict], int]:
@@ -148,7 +181,7 @@ def label_counts(cache: Cache) -> Counter:
 
 
 def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), max_per_lang: int = 400,
-             max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print) -> dict:
+             max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print, retries: int = 4) -> dict:
     """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB."""
     cache = Cache(cache_dir)
     state = _load_state(cache)
@@ -168,11 +201,30 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             break
         wanted = {l for l in langs if counts[l] < max_per_lang}
         t0 = time.time()
-        try:
-            recs, nbytes = shard_records(url, wanted)
-        except Exception as e:  # noqa: BLE001
-            log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]} failed: {type(e).__name__}: {str(e)[:100]}")
-            time.sleep(5)
+        recs, nbytes, gone = None, 0, False
+        for attempt in range(max(1, retries)):
+            try:
+                recs, nbytes = shard_records(url, wanted)
+                break
+            except Exception as e:  # noqa: BLE001
+                kind, wait = _classify(e)
+                if kind == "missing":
+                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]} is gone (404) — skipping")
+                    gone = True
+                    break
+                if attempt < retries - 1:
+                    hint = " (set the HF_TOKEN environment variable to raise the limit)" if kind == "rate" else ""
+                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error — retry {attempt+1}/{retries-1} in {wait}s{hint}")
+                    time.sleep(wait)
+                else:
+                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error — will retry on the next download run")
+        if gone:
+            state.setdefault("missing_shards", []).append(url)
+            _save_state(cache, state)
+            continue
+        if recs is None:
+            state.setdefault("failed_shards", {})[url] = "retry on next run"
+            _save_state(cache, state)
             continue
         state["traffic_bytes"] += nbytes
         new_rows = []
@@ -195,7 +247,8 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             f"total={dict((l, counts[l]) for l in langs)}")
         time.sleep(delay)
     result = {"pages": {l: counts[l] for l in langs}, "traffic_mb": round(state["traffic_bytes"] / 1e6, 1),
-              "shards_done": len(state["done_shards"]), "labels": str(cache.root / NS / "labels.jsonl")}
+              "shards_done": len(state["done_shards"]), "failed_shards": len(state.get("failed_shards", {})),
+              "labels": str(cache.root / NS / "labels.jsonl")}
     log(f"done: {result}")
     return result
 
@@ -228,6 +281,7 @@ def main(argv=None):
     ap.add_argument("--max-mb", type=int, default=600)
     ap.add_argument("--cache", default="data/cache")
     ap.add_argument("--delay", type=float, default=1.0)
+    ap.add_argument("--retries", type=int, default=4, help="attempts per shard on rate-limit/network errors")
     ap.add_argument("--verify", action="store_true", help="re-hash the cache and refetch broken pages")
     ap.add_argument("--list", action="store_true", help="only list shards")
     args = ap.parse_args(argv)
@@ -237,7 +291,7 @@ def main(argv=None):
         return 0
     if args.verify:
         verify(args.cache)
-    download(args.repo, tuple(args.langs.split(",")), args.max_per_lang, args.max_mb, args.cache, args.delay)
+    download(args.repo, tuple(args.langs.split(",")), args.max_per_lang, args.max_mb, args.cache, args.delay, retries=args.retries)
     return 0
 
 

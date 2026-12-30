@@ -370,6 +370,7 @@ footer a:hover{color:var(--text)}
           <button class="btn small" id="verifyBtn">Verify cache</button>
         </div>
         <div class="hint" id="dataHint">Budget: 400 pages per language, at most 600 MB transferred. Re-running never downloads a verified page again.</div>
+        <div class="hint" style="display:none;border-color:color-mix(in srgb,var(--cyan) 35%,transparent)" id="rateHint">Hugging Face rate-limited the download — it retries automatically and resumes where it stopped. To raise the limit, create a free token at huggingface.co/settings/tokens and set <code>HF_TOKEN</code> before starting the server.</div>
       </div>
       <div class="lab-col">
         <h3><span class="num">2</span>Model</h3>
@@ -655,6 +656,7 @@ footer a:hover{color:var(--text)}
     try {
       const {job} = await api("/api/job"); status.job = job;
       if (job) {
+        $("#rateHint").style.display = (job.lines || []).some((l) => /rate error|429|Too Many Requests/i.test(l)) ? "" : "none";
         $("#conDot").className = "dot " + (job.state === "running" ? "run" : job.state === "failed" ? "err" : "ok");
         $("#conLabel").textContent = `${job.kind} · ${job.state}${job.label ? " · " + job.label : ""} · ${job.elapsed}s`;
         $("#progBar").style.width = (job.progress * 100) + "%"; $("#progTxt").textContent = job.state === "running" ? Math.round(job.progress * 100) + "%" : "";
