@@ -117,7 +117,11 @@ def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en"
     model = load_model(model_path) if model_path else None
     hosts = {h.strip() for h in hosts} if hosts else None
     pages = defaultdict(list)
-    for line in Path(labels_path).read_text(encoding="utf-8").split("\n"):
+    lines = []
+    for lp in str(labels_path).split(","):
+        if Path(lp).exists():
+            lines.extend(Path(lp).read_text(encoding="utf-8").split("\n"))
+    for line in lines:
         if not line.strip():
             continue
         lab = json.loads(line)

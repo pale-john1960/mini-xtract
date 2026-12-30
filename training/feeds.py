@@ -56,6 +56,10 @@ INDEX_PAGES = {
 
 
 def http_get(url: str, timeout: int = 25) -> bytes:
+    # percent-encode non-ASCII characters (Persian/Japanese URLs) before requesting
+    parts = urllib.parse.urlsplit(url)
+    url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, urllib.parse.quote(parts.path, safe="/%:@!$&'()*+,;=~.-[]"),
+                                   urllib.parse.quote(parts.query, safe="=&%:+,;/?@~"), parts.fragment))
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()

@@ -157,7 +157,9 @@ def _write_card(model_path, report, meta):
     lines += ["", "## Top features per head"]
     for h, m in report.items():
         lines.append(f"- **{h}**: " + ", ".join(f"`{f}`" for f in m["top_features"][:10]))
-    Path(model_path).with_name("MODEL_CARD.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    mp = Path(model_path)
+    card = mp.with_name("MODEL_CARD.md" if mp.stem.endswith("model") else mp.stem.upper().replace("-", "_") + "_MODEL_CARD.md")
+    card.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
