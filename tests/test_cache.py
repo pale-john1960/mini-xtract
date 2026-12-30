@@ -168,3 +168,46 @@ def test_download_can_be_stopped(tmp_path):
                            delay=0, log=logs.append, should_stop=stop_after_first_page)
     assert res["pages"]["en"] == 6                       # the in-flight shard finished, then it stopped
     assert any("stopped by user" in m for m in logs)
+
+
+def test_open_uses_shared_filesystem(monkeypatch):
+    """Regression: _open() must call the factory (a NoneType call here is the bug the user hit on every shard)."""
+    import io
+
+    from training import newsxlm
+
+    calls = {}
+
+    class FakeFS:
+        def open(self, path, mode="rb", **kw):
+            calls["path"] = path
+            return io.BytesIO(b"x")
+
+    newsxlm._FS = FakeFS()
+    try:
+        f = newsxlm._open("https://huggingface.co/datasets/a/b/resolve/refs%2Fconvert%2Fparquet/default/train/0000.parquet")
+        f.read()
+        assert calls["path"] == "hf://datasets/a/b@refs/convert/parquet/default/train/0000.parquet"
+    finally:
+        newsxlm._FS = None
+
+
+def test_download_fails_fast_on_repeating_errors(tmp_path, monkeypatch):
+    rows = [_page("en", i) for i in range(2)]
+    shards = []
+    for k in range(2):                      # the fail-fast trips on the second shard
+        pth = tmp_path / f"{k:04d}.parquet"
+        _write_shard(pth, rows)
+        shards.append(str(pth))
+
+    def boom(url, langs):
+        raise TypeError("'NoneType' object is not callable")
+
+    monkeypatch.setattr(newsxlm, "shard_records", boom)
+    logs = []
+    try:
+        newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(tmp_path / "c"), shards=shards,
+                         delay=0, retries=3, log=logs.append)
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as e:
+        assert "same error repeats" in str(e) and "NoneType" in str(e)

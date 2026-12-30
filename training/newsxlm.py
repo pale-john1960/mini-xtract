@@ -76,7 +76,7 @@ def _open(url: str):
     falls back to plain fsspec HTTPS with an optional HF_TOKEN header."""
     if "://" not in url:
         return open(url, "rb")
-    return _FS().open(_hf_path(url) or url, "rb", block_size=8 * 2**20)
+    return _fs().open(_hf_path(url) or url, "rb", block_size=8 * 2**20)
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -227,6 +227,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
     urls = shards or list_shards(repo)
     log(f"{len(urls)} shards listed; cached pages: {dict((l, counts[l]) for l in langs)}; budget {max_mb} MB")
     visited = stall = 0
+    last_err, identical = None, 0
     for i, url in enumerate(urls):
         if max_shards and visited >= max_shards:
             log(f"shard cap reached ({max_shards} visited this run) — rerun the download to continue")
@@ -261,6 +262,14 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
                 if attempt < retries - 1:
                     hint = " (set the HF_TOKEN environment variable to raise the limit)" if kind == "rate" else ""
                     log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error ({detail}) — retry {attempt+1}/{retries-1} in {wait}s{hint}")
+                    if detail == last_err:
+                        identical += 1
+                        if identical >= 2:
+                            raise RuntimeError(
+                                f"the same error repeats on every shard ({detail}) — this looks like a bug or a "
+                                f"blocked network, not a transient hiccup; download stopped, cached pages are kept")
+                    else:
+                        identical, last_err = 0, detail
                     for _ in range(wait * 2):
                         if should_stop and should_stop():
                             break
