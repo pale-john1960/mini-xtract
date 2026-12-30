@@ -17,32 +17,41 @@ Output keys (reference-compatible superset): `isArticle`, `isArticleConfidence`,
 `publishedAt` (ISO date, Jalali/Hijri converted to Gregorian), `publishedAtRaw`, `datePrecision`,
 `dateApproximate`, `bodyText`, `bodyConfidence`, `language`, `dir`, `wordCount`, `description`, `siteName`.
 
-## Install
+## Quick start (install → run → download → train → use)
 ```bash
-pip install -e .                 # library: lxml, numpy, regex
-pip install -e ".[ml,data,baselines,dev]"   # + LightGBM/sklearn/pandas, HF/requests, trafilatura/readability, pytest
+pip install -e ".[ml,data,baselines]"     # 1. install (Python 3.10+)
+python -m minixtract.web                  # 2. run — opens the web UI at http://127.0.0.1:8765
+```
+In the page: **Download data** (≈ 1,200 gold-labelled pages, < 1 GB, cached — reruns never download a verified
+page again) → **Train model** (a few minutes; live log) → extract. Headless equivalents:
+```bash
+python -m minixtract.web --train          # download + train, then serve
+python -m training.run_pipeline           # download + train + evaluate (no server)
 ```
 
-## Command line
-```bash
-python -m minixtract page.html --url https://example.org/post --pretty
-python -m minixtract - --lang fa < page.html          # stdin
-```
+## Use
+```python
+from minixtract import extract
 
-## Status
-By default `extract()` uses a **density/link-density heuristic** (no model file installed). The repository
-ships `minixtract/models/smoke.json.gz`, a model trained on ~100 RSS-crawled pages purely to prove the
-pipeline end to end — pass `model="minixtract/models/smoke.json.gz"` to try it. Running the full training
-below writes `minixtract/models/model.json.gz`, which `extract()` then picks up automatically.
-
-## Train (full)
-```bash
-python -m training.newsxlm --langs en,fa,ja --max-per-lang 4000 --out data/newsxlm     # gold labels (needs HF access)
-python -c "from training.newsxlm import to_labels; to_labels('data/newsxlm','data/raw','data/raw/newsxlm_labels.jsonl')"
-python -m training.run_pipeline --config configs/full.yaml                            # crawl RSS silver data + train + evaluate
+article = extract(html, url="https://example.org/blog/batched-writes")   # uses the trained model once you have one
+print(article["title"], article["authors"], article["publishedAt"], article["isArticle"])
+print(article["bodyText"][:300])
 ```
-Quick pipeline check on RSS data only (~5 min): `python -m training.run_pipeline --config configs/smoke.yaml`.
-See `dev/DATA.md` for data sources and licences, `dev/ARCHITECTURE.md` for design, `benchmarks/RESULTS.md` for numbers.
+Command line: `python -m minixtract page.html --url https://example.org/post --pretty`.
+Until a trained model exists, `extract()` uses the built-in heuristic; `minixtract/models/smoke.json.gz` is a
+tiny demo model (`extract(html, model="minixtract/models/smoke.json.gz")`).
+
+Output keys: `isArticle`, `isArticleConfidence`, `title`, `authors`, `publishedAt` (ISO date; Jalali/Hijri
+converted to Gregorian), `publishedAtRaw`, `datePrecision`, `dateApproximate`, `bodyText`, `bodyConfidence`,
+`markdown`, `language`, `dir`, `wordCount`, `images`, `description`, `siteName`, `blocks` (debug).
+
+## Web UI
+A single local page (no external assets, dark/light theme): URL fetch, paste HTML, drop files as a batch;
+example pages in English, فارسی, 日本語; article view with automatic RTL/CJK fonts, author chips, date with
+calendar-conversion badge and confidence meters; tabs Article · Markdown · JSON · **Blocks** (per-block
+probability); a **Model & data** panel with cache status, Download / Verify / Train buttons and a live console.
+The server binds to 127.0.0.1 only; pages you fetch by URL are retrieved by the local process (5 MB / 20 s caps,
+private addresses blocked).
 
 ## Tests
 ```bash

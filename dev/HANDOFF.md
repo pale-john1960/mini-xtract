@@ -27,15 +27,19 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
 - Hugging Face file downloads may be rate-limited (HTTP 429) from the sandbox IP; use resumable downloads with backoff.
 
 ## Current state (2026-12-30)
-- Library + training pipeline complete; heuristic is the default, smoke model proves the model path.
-- **Blocked here, works on a normal machine:** Hugging Face downloads (HTTP 429 from the sandbox IP).
-  Next task = `python -m training.newsxlm --langs en,fa,ja --max-per-lang 4000` then `configs/full.yaml`.
+- Everything for the user flow exists: `pip install -e ".[ml,data,baselines]"` → `python -m minixtract.web` →
+  **Download data** → **Train model** → extract in the UI (or `python -m minixtract.web --train`).
+- Data lives in `data/cache/` (git-ignored) and is verified by sha256; reruns never re-download intact files.
+- **Not exercised from the sandbox:** the real Hugging Face download (HTTP 429 from the sandbox IP). The loader is
+  unit-tested against a synthetic parquet shard with the real schema. If it fails on a user machine, start with
+  `python -m training.newsxlm --verify` and read `data/jobs/*.log`.
 - See the top of `DEVLOG.md` ("Current state") — keep that section authoritative.
 
 ## Quick commands
 ```bash
-python -m pytest -q                                                      # 55 tests
-python -m minixtract examples/fa.html --pretty                           # CLI demo
-python -m training.run_pipeline --config configs/smoke.yaml              # crawl + train + evaluate (~5 min)
-python -m training.evaluate --labels data/raw/labels.jsonl --raw data/raw --model minixtract/models/smoke.json.gz
+python -m pytest -q                                    # 61 tests
+python -m minixtract.web                               # UI on http://127.0.0.1:8765
+python -m minixtract.web --train                       # headless download + train + serve
+python -m training.newsxlm --verify                    # re-hash the cache, refetch broken pages
+python -m training.evaluate --labels data/cache/newsxlm/labels.jsonl --raw data/cache --model minixtract/models/model.json.gz
 ```

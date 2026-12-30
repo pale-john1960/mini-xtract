@@ -1,15 +1,17 @@
-# Full training. Requires the NewsXLM download first:
-#   python -m training.newsxlm --langs en,fa,ja --max-per-lang 4000 --out data/newsxlm
-#   python -c "from training.newsxlm import to_labels; to_labels('data/newsxlm','data/raw','data/raw/newsxlm_labels.jsonl')"
-# then:  python -m training.run_pipeline --config configs/full.yaml --skip-crawl
+# Full training from the web UI or the CLI. Data is cached under data/cache (never re-downloaded unless a
+# check fails). Budget: 400 gold pages per language, at most 600 MB transferred, plus live RSS pages.
+#
+#   python -m minixtract.web                 # UI: Download data -> Train
+#   python -m minixtract.web --train         # or headless: download + train + serve
+newsxlm:
+  max_per_lang: 400
+  max_mb: 600
 crawl:
-  per_feed: 40
+  per_feed: 20
   delay: 1.0
-data:
-  labels: data/raw/labels.jsonl,data/raw/newsxlm_labels.jsonl
 train:
   n_folds: 5
-  n_estimators: 1500
-  early_stopping: 100
-  params: {num_leaves: 63, min_child_samples: 30, learning_rate: 0.03, feature_fraction: 0.8, bagging_fraction: 0.8}
+  n_estimators: 1200
+  early_stopping: 80
+  params: {num_leaves: 31, min_child_samples: 30, learning_rate: 0.04, feature_fraction: 0.8, bagging_fraction: 0.8}
 model_path: minixtract/models/model.json.gz

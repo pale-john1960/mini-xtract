@@ -1,7 +1,9 @@
-# Quick end-to-end run on a small RSS-crawled corpus (a few hundred pages). Proves the pipeline;
-# the resulting model is a smoke model, not the final one.
+# Quick end-to-end run on a few RSS-crawled pages (no NewsXLM). Proves the pipeline; not a quality model.
+newsxlm:
+  max_per_lang: 0
+  max_mb: 0
 crawl:
-  per_feed: 8
+  per_feed: 6
   delay: 0.8
 train:
   n_estimators: 300

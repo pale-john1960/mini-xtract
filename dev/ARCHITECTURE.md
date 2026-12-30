@@ -55,3 +55,11 @@ raw scores exactly (`export_max_abs_diff` in the model card).
 Feature extraction is pure Python: ~130–550 ms per 200–500 KB page in the sandbox (reference: ~5 ms).
 Optimisation candidates: cache class-flag regex results per element, vectorise window sums, skip containers
 with a single block. Tracked in PLAN.md §6.
+
+## Web UI (`minixtract/web/`)
+`server.py` (stdlib `ThreadingHTTPServer`, 127.0.0.1 only) serves `index.html` — one self-contained page with inline
+CSS/JS — and a JSON API: `GET /api/status`, `POST /api/extract` (html | html_b64 | url), `GET /api/examples/<lang>`,
+`POST /api/job/{download,train,verify}` + `GET /api/job`. Jobs (`jobs.py`, `tasks.py`) run `do_download()` /
+`do_train()` from `training/run_pipeline.py` in a thread and stream `print()` output into a log the page polls.
+URL fetching caps responses at 5 MB / 20 s and refuses private addresses. Downloads go through
+`training/cache.py` (sha256 manifest + gzip) so reruns only re-fetch files that fail verification.

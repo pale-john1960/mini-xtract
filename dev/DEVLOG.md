@@ -6,8 +6,9 @@ Newest entries at the bottom. Each entry: date, what was done, decisions, comman
 - Phase: **P0–P3 + P5 + P6 done; P4 smoke done, full training pending (user-run)** — see PLAN.md §5
 - Models: heuristic default; `minixtract/models/smoke.json.gz` (91 KB, 104 RSS pages) — not a quality model
 - Data: `data/raw` (112 RSS pages, not committed); NewsXLM loader ready but untested here (HF 429)
-- Tests: 55 passing
-- Next: NewsXLM download + `configs/full.yaml` training on the user's machine
+- Web UI: `python -m minixtract.web` → Download data → Train → extract (61 tests passing)
+- Data cache: `data/cache/` (sha256 manifest; verify + refetch only broken pages; NewsXLM ≤ 400 pages/lang, ≤ 600 MB)
+- Next: run Download + Train on the user's machine (HF downloads were blocked from the sandbox IP)
 
 ---
 
@@ -52,3 +53,14 @@ P1 core library → P2 multilingual → P3 data → P4 smoke training → P5 eva
   `splitlines()` breaks JSONL on U+2028 (use `split("\n")` + escape); heuristic baseline must pass `model=False`;
   SSH shim needs a sender thread (blocking sends) or larger pushes fail with early EOF.
 - Performance: 130–550 ms per 200–500 KB page (pure-Python features) vs ~5 ms for the reference — optimisation pending.
+
+### Session 1 (continued) — web UI + "straight to work" flow
+- `minixtract/web/`: stdlib HTTP server (127.0.0.1), JSON API, background jobs with log + progress; single-file UI
+  (dark/light, RTL/CJK fonts, Article·Markdown·JSON·Blocks tabs, Model & data panel with live console).
+- `training/cache.py` + rewritten `training/newsxlm.py`: per-page cached files, labels written during download,
+  shard state, per-language caps and a traffic budget; `verify()` drops only broken entries. RSS pages cached too.
+- `training/run_pipeline.py` refactored into `do_download()` / `do_train()` used by both CLI and UI.
+- Verified: 61 tests (cache caps/resume/refetch on a synthetic parquet shard; API smoke tests), Playwright
+  screenshots in dark/light/mobile with no JS errors. The real HF download still could not be exercised here.
+- Gotchas: a backgrounded `&` server dies when the tool call ends (use run_in_background); markdown table
+  separator rows can start with `|:`; `splitlines()` vs `split("\n")` for JSONL.

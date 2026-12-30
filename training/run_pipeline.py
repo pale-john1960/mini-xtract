@@ -24,9 +24,11 @@ def do_download(cfg: dict, log=print, rss: bool = True) -> dict:
     from . import newsxlm
 
     cache = cfg["data"]["raw_dir"]
-    log("verifying cached NewsXLM pages …")
-    newsxlm.verify(cache, log=log)
-    res = newsxlm.download(langs=tuple(cfg["crawl"]["langs"]), max_per_lang=cfg["newsxlm"]["max_per_lang"],
+    res = {}
+    if cfg["newsxlm"].get("max_per_lang", 0) > 0:
+        log("verifying cached NewsXLM pages …")
+        newsxlm.verify(cache, log=log)
+        res = newsxlm.download(langs=tuple(cfg["crawl"]["langs"]), max_per_lang=cfg["newsxlm"]["max_per_lang"],
                            max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
                            delay=cfg["newsxlm"].get("delay", 1.0), log=log)
     if rss:
