@@ -115,6 +115,22 @@ as in the reference), with NewsXLM xpaths giving exact node alignment where avai
 ### P6 — Polish & handoff  ✅ (this commit)
 - [x] README quick start, dev docs (ARCHITECTURE, DATA, BENCHMARKS, REFERENCE, HANDOFF, DEVLOG)
 
+### P7 — Straight-to-work flow + Web UI + small persistent data  (in progress)
+Goal: `pip install` → `python -m minixtract.web` → **Download data** → **Train** → extract in the same page.
+- [ ] `training/cache.py`: content-addressed cache (`data/cache/`) with sha256 + gzip/parse verification;
+      `ensure()` never re-downloads a verified file; `verify()` drops only broken entries for re-fetch
+- [ ] `training/newsxlm.py`: per-page cache files, labels written during download, shard state, traffic budget
+      (`--max-mb 600`) and per-language caps (`--max-per-lang 400`) so the whole download stays < 1 GB
+- [ ] RSS crawl: same cache/verify; skip existing pages
+- [ ] `minixtract/web/`: stdlib server on 127.0.0.1 (`server.py`), background jobs (`jobs.py`: download/train
+      with log + progress), API: extract (html/base64/url), batch, status, examples, jobs
+- [ ] `minixtract/web/index.html`: self-contained UI (inline CSS/JS, light/dark, RTL/CJK aware): URL / paste /
+      drop files, example chips EN·FA·JA, article view with confidence meters and date-conversion badge,
+      tabs Text·Markdown·JSON·Blocks (per-block probability), Model & Data panel with live log
+- [ ] CLI: `python -m minixtract.web` (serve + open browser), `--download`, `--train`, `--setup`
+- [ ] tests: cache verify/refetch with a synthetic parquet shard; API smoke tests; UI screenshot check
+- [ ] docs: README quick start, ARCHITECTURE (UI), DEVLOG, HANDOFF
+
 ### Next steps (recommended order)
 1. Run the NewsXLM download + full training on a machine with HF access; check `MODEL_CARD.md` OOF metrics.
 2. Evaluate on NewsXLM fa/ja with the reference's protocol (pass@0.90) and compare with `dev/BENCHMARKS.md`.
