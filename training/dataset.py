@@ -148,11 +148,15 @@ def build(labels_path: str, raw_dir: str, out_dir: str, max_pages: int | None = 
     counts = Counter()
     lines = []
     for lp in str(labels_path).split(","):
-        lines.extend(Path(lp).read_text(encoding="utf-8").splitlines())
+        lines.extend(Path(lp).read_text(encoding="utf-8").split("\n"))
     for n, line in enumerate(lines):
         if not line.strip():
             continue
-        lab = json.loads(line)
+        try:
+            lab = json.loads(line)
+        except json.JSONDecodeError:
+            print("skipping malformed label line")
+            continue
         if max_pages and n >= max_pages:
             break
         html = (Path(raw_dir) / lab["file"]).read_bytes()

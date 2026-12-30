@@ -203,6 +203,6 @@ def label_index(out_dir="data/raw", limit_per_lang=None) -> dict:
     out = Path(out_dir) / "labels.jsonl"
     with open(out, "w", encoding="utf-8") as f:
         for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            f.write(json.dumps(r, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n")
     print("labels:", dict(counts))
     return dict(counts)

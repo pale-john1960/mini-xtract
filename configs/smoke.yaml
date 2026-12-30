@@ -7,4 +7,4 @@ train:
   n_estimators: 300
   early_stopping: 30
   params: {num_leaves: 15, min_child_samples: 10, learning_rate: 0.05}
-model_path: minixtract/models/model.json.gz
+model_path: minixtract/models/smoke.json.gz

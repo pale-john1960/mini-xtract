@@ -38,7 +38,7 @@ def main(argv=None):
     # deterministic site-level holdout: every k-th site (sorted) is never used for training
     from .dataset import registrable
 
-    hosts = sorted({registrable(json.loads(l).get("host") or "") for l in Path(labels).read_text(encoding="utf-8").splitlines() if l.strip()})
+    hosts = sorted({registrable(json.loads(l).get("host") or "") for l in Path(labels).read_text(encoding="utf-8").split("\n") if l.strip()})
     holdout = []
     if args.holdout and len(hosts) >= 4:
         k = max(2, round(1 / args.holdout))

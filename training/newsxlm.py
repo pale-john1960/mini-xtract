@@ -180,7 +180,7 @@ def to_labels(newsxlm_dir: str, raw_dir: str, labels_path: str, langs=("en", "fa
                     "lang": lang, "kind": "article", "file": str(fp.relative_to(raw_dir)),
                     "title": g["title"], "date": g["date"], "authors": g["authors"], "body": g["text"] or None,
                     "body_source": "newsxlm-gold", "date_raw": g["date_raw"],
-                }, ensure_ascii=False) + "\n")
+                }, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + "\n")
                 n += 1
     print(f"wrote {n} label rows to {labels_path}")
     return n

@@ -13,7 +13,7 @@ from minixtract.text import count_words, detect_language, token_f1, tokens_for_m
 ])
 def test_extract_fixtures(lang, title, author, date, phrase):
     html = open(f"examples/{lang}.html", encoding="utf-8").read()
-    r = extract(html, url="https://example.org/blog/batched-writes")
+    r = extract(html, url="https://example.org/blog/batched-writes", model=False)  # heuristic path
     assert r["title"] == title
     assert author in r["authors"]
     assert r["publishedAt"] == date
@@ -54,3 +54,12 @@ def test_token_f1():
     b = tokens_for_metric("the quick brown fox", "en")
     assert 0.0 < token_f1(a, b) < 1.0
     assert token_f1([], []) == 0.0
+
+
+@pytest.mark.parametrize("lang,phrase", [("en", "ten milliseconds"), ("fa", "ده میلی‌ثانیه"), ("ja", "10ミリ秒")])
+def test_smoke_model_runs(lang, phrase):
+    """The smoke model (tiny corpus) must load and run; quality claims need the full NewsXLM training."""
+    html = open(f"examples/{lang}.html", encoding="utf-8").read()
+    r = extract(html, url="https://example.org/blog/batched-writes", model="minixtract/models/smoke.json.gz")
+    assert r["debug"]["method"].startswith(("model", "heuristic"))
+    assert r["title"]

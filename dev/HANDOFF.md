@@ -26,5 +26,16 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
   pyarrow, duckdb, paramiko, huggingface_hub. Node 24 available (used to run the reference as a baseline).
 - Hugging Face file downloads may be rate-limited (HTTP 429) from the sandbox IP; use resumable downloads with backoff.
 
-## Current state
-See the top of `DEVLOG.md` ("Current state") — keep that section authoritative.
+## Current state (2026-12-30)
+- Library + training pipeline complete; heuristic is the default, smoke model proves the model path.
+- **Blocked here, works on a normal machine:** Hugging Face downloads (HTTP 429 from the sandbox IP).
+  Next task = `python -m training.newsxlm --langs en,fa,ja --max-per-lang 4000` then `configs/full.yaml`.
+- See the top of `DEVLOG.md` ("Current state") — keep that section authoritative.
+
+## Quick commands
+```bash
+python -m pytest -q                                                      # 55 tests
+python -m minixtract examples/fa.html --pretty                           # CLI demo
+python -m training.run_pipeline --config configs/smoke.yaml              # crawl + train + evaluate (~5 min)
+python -m training.evaluate --labels data/raw/labels.jsonl --raw data/raw --model minixtract/models/smoke.json.gz
+```

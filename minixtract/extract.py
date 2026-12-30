@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -13,7 +14,7 @@ from .blocks import Block, extract_blocks
 from .html import parse_html
 from .metadata import author_features, collect, date_features, page_features, split_authors, title_features
 from .model import Model, load_model
-from .text import clean_text, count_words, detect_language, key as norm_key
+from .text import clean_text, count_cjk, count_words, detect_language, key as norm_key
 
 _SENT_END = re.compile(r"[.!?,。！？…]")
 
@@ -110,6 +111,12 @@ def select_body(an: Analysis, model: Model | None) -> tuple[np.ndarray, float, d
         logits[~inside] -= 4.0
         post = hmm_smooth(logits)
         info["block_p"] = pb
+        sel_words = sum(b.words for i, b in enumerate(an.blocks) if post[i] >= 0.5)
+        if sel_words < 20:  # model found (almost) nothing -> fall back to the density heuristic
+            hs_post = _heuristic_post(an, hs)
+            if sum(b.words for i, b in enumerate(an.blocks) if hs_post[i] >= 0.5) > sel_words:
+                info["method"] = "heuristic(model-empty)"
+                post = hs_post
     else:
         # heuristic: pick the container with the best summed score, then threshold relative to its best block
         cs = []
@@ -118,14 +125,27 @@ def select_body(an: Analysis, model: Model | None) -> tuple[np.ndarray, float, d
             lw = sum(an.blocks[i].link_words for i in idxs)
             w = max(1, sum(an.blocks[i].words for i in idxs))
             cs.append(tot * (1.0 - lw / w) * (1.0 if len(idxs) > 1 else 0.6))
-        order = np.argsort(-np.array(cs))
-        best = an.containers[order[0]][0]
-        inside = np.array([_is_within(b.elem, best) for b in an.blocks])
-        logits = np.where(inside, (hs - 0.35 * hs.max()) * 6.0, -6.0)
-        post = hmm_smooth(logits)
-        info["container_tag"] = best.tag if isinstance(best.tag, str) else "?"
+        post = _heuristic_post(an, hs)
+        info["container_tag"] = _heuristic_container(an, hs).tag
     conf = float(np.average(post, weights=np.maximum(1, [b.words for b in an.blocks]))) if n else 0.0
     return post, conf, info
+
+
+def _heuristic_container(an: Analysis, hs: np.ndarray):
+    cs = []
+    for el, idxs in an.containers:
+        tot = hs[idxs].sum()
+        lw = sum(an.blocks[i].link_words for i in idxs)
+        w = max(1, sum(an.blocks[i].words for i in idxs))
+        cs.append(tot * (1.0 - lw / w) * (1.0 if len(idxs) > 1 else 0.6))
+    return an.containers[int(np.argmax(cs))][0]
+
+
+def _heuristic_post(an: Analysis, hs: np.ndarray) -> np.ndarray:
+    best = _heuristic_container(an, hs)
+    inside = np.array([_is_within(b.elem, best) for b in an.blocks])
+    logits = np.where(inside, (hs - 0.35 * hs.max()) * 6.0, -6.0)
+    return hmm_smooth(logits)
 
 
 def _is_within(elem, ancestor) -> bool:
@@ -151,6 +171,28 @@ def _cleanup_selection(an: Analysis, post: np.ndarray, title_key: str, site_key:
         if b.words <= 6 and post[i] < 0.9 and (b.link_density > 0.6 or F._BOILER_FA.match(b.text.strip()) or F._BOILER_JA.match(b.text.strip()) or F._BOILER_EN.match(b.text.strip())):
             continue
         keep.append(i)
+    # gap filling: short/linked paragraphs between selected blocks are usually part of the article
+    # (lead sentences with an agency link, one-line paragraphs, sub-headings)
+    if keep:
+        filled = []
+        for j, i in enumerate(keep):
+            if j > 0:
+                prev = keep[j - 1]
+                for g in range(prev + 1, i):
+                    gb = blocks[g]
+                    if gb.hidden or gb.words < 2 or g - prev > 2 or i - prev > 4 or post[g] < 0.15:
+                        continue
+                    if gb.words < 4 and (count_cjk(gb.text) >= gb.words or gb.newlines):
+                        continue  # tiny CJK lines (captions, ad labels) are safer to skip
+                    if gb.link_density > 0.6 and gb.words > 12:
+                        continue
+                    cf = F.class_flags(gb.cls)
+                    if sum(1 for k in ("comment", "share", "subscribe", "related", "promo", "cookie", "pager", "nav", "sidebar") if cf.get(k)) >= 2:
+                        continue
+                    if F._BOILER_FA.match(gb.text.strip()) or F._BOILER_JA.match(gb.text.strip()) or F._BOILER_EN.match(gb.text.strip()):
+                        continue
+                    filled.append(g)
+        keep = sorted(set(keep) | set(filled))
     # drop a trailing run of short/link-heavy blocks (share bars, related links)
     while keep:
         b = blocks[keep[-1]]
@@ -273,13 +315,17 @@ def decide_is_article(an: Analysis, body_words: int, n_paras: int, model: Model 
 
 # ---------------------------------------------------------------- public API
 def extract(html, url=None, model=None, lang=None, with_markdown: bool = False) -> dict | None:
-    """Extract a structured article from HTML.
+    """Extract a structured article from HTML. `model=False` forces the heuristic path (no model file).
 
     Returns a dict with the reference-compatible keys isArticle, title, authors, publishedAt, bodyText,
     bodyConfidence plus language, dir, description, siteName, wordCount and debug info.
     """
+    if isinstance(model, (str, os.PathLike)):
+        model = load_model(str(model)) or False
     if model is None:
-        model = load_model()
+        model = load_model()      # trained model if present (None -> heuristic)
+    elif model is False:
+        model = None              # explicit heuristic mode
     an = analyze(html, url=url, lang=lang)
     if an is None:
         return None

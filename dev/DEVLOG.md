@@ -3,10 +3,11 @@
 Newest entries at the bottom. Each entry: date, what was done, decisions, commands that worked, next steps.
 
 ## Current state (keep authoritative)
-- Phase: **P0 done → P1 starting** (see PLAN.md §5)
-- Models: none yet
-- Data: none downloaded yet (downloaders not written yet)
-- Last commit: initial plan
+- Phase: **P0–P3 + P5 + P6 done; P4 smoke done, full training pending (user-run)** — see PLAN.md §5
+- Models: heuristic default; `minixtract/models/smoke.json.gz` (91 KB, 104 RSS pages) — not a quality model
+- Data: `data/raw` (112 RSS pages, not committed); NewsXLM loader ready but untested here (HF 429)
+- Tests: 55 passing
+- Next: NewsXLM download + `configs/full.yaml` training on the user's machine
 
 ---
 
@@ -39,3 +40,15 @@ Newest entries at the bottom. Each entry: date, what was done, decisions, comman
 
 ### Next
 P1 core library → P2 multilingual → P3 data → P4 smoke training → P5 evaluation → P6 docs.
+
+### Session 1 (continued) — build
+- Built the library (P1/P2), training pipeline (P3/P4), evaluation (P5) and docs (P6); see PLAN.md for the checklist.
+- Smoke run: 112 RSS pages crawled (BBC/Theguardian/NPR, IRNA/ISNA/Mehr/Tabnak/Khabaronline, ITmedia/GIGAZINE),
+  104 labelled; features 14.8k block rows; all heads trained; export verified exact (`export_max_abs_diff = 0`).
+- Held-out evaluation is dominated by the weak-supervision labels (bodies come from trafilatura/readability
+  agreement or JSON-LD articleBody), so the "model vs trafilatura" comparison on this corpus is **not** a fair
+  quality claim; the model was also trained on only ~70 pages. Treat `benchmarks/RESULTS.md` as a pipeline check.
+- Fixes worth remembering: JS-style truncating division for the jalaali formulas; `<br><br>` paragraph splitting;
+  `splitlines()` breaks JSONL on U+2028 (use `split("\n")` + escape); heuristic baseline must pass `model=False`;
+  SSH shim needs a sender thread (blocking sends) or larger pushes fail with early EOF.
+- Performance: 130–550 ms per 200–500 KB page (pure-Python features) vs ~5 ms for the reference — optimisation pending.

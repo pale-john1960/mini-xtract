@@ -80,52 +80,46 @@ as in the reference), with NewsXLM xpaths giving exact node alignment where avai
 
 ## 5. Phases
 
-### P0 — Setup & docs (this commit)
-- [x] SSH key installed, GitHub host key verified, Paramiko git-ssh shim, repo cloned
-- [x] Reference source cloned to `ref/` (outside repo) and analysed
-- [x] Plan written
+### P0 — Setup & docs  ✅
+- [x] SSH key + verified GitHub host key, Paramiko git-ssh shim (`tools/`), repo cloned, plan written
+- [x] Reference analysed (`dev/REFERENCE.md`)
 
-### P1 — Core library (language-agnostic)
-- [ ] `html.py`: bytes/str → DOM, charset detection, drop script/style/noscript/template/iframe, hidden-element flags
-- [ ] `blocks.py`: block segmentation (leaf text blocks + inline runs, `<br>` paragraph runs for CJK blogs), containers
-- [ ] `features.py`: block / container / page / metadata-candidate feature vectors (feature names exported with the model)
-- [ ] `metadata.py`: candidates for title / authors / date (JSON-LD incl. `@graph`, OG, twitter, meta names, microdata, `<time>`, visible headings/bylines/datelines)
-- [ ] `model.py`: compact export format + NumPy predictor (+ LightGBM fast path)
-- [ ] `extract.py`: pipeline → output dict; heuristic fallback
-- [ ] `cli.py`: `python -m minixtract page.html --json`
-- [ ] tests on fixtures
+### P1 — Core library  ✅
+- [x] html.py / blocks.py / features.py / metadata.py / model.py / extract.py / cli.py, heuristic fallback, tests
 
-### P2 — Multilingual layer (the differentiator)
-- [ ] `dates/common.py`: digits (ASCII, Arabic-Indic ٠-٩, Persian ۰-۹, full-width), ISO/RFC3339, epoch, `YYYY/MM/DD` vs `DD/MM/YYYY` disambiguation
-- [ ] `dates/fa.py`: Jalali (Solar Hijri) → Gregorian (own arithmetic), Persian month names (فروردین… اسفند), `YYYY/MM/DD` Jalali detection by range, Hijri lunar month names (flagged approximate), relative phrases
-- [ ] `dates/ja.py`: eras (令和/平成/昭和/大正/明治/西暦), 年月日, kanji numerals, 時分, month-day-only, 拍手/更新 markers
-- [ ] `dates/en.py`: month names, "Published", AP/Chicago styles
-- [ ] script/language detection: Latin vs Arabic script (fa/ar) vs Kana/Han → `language` output; `<html lang>`/`og:locale` priors
-- [ ] word counting: whitespace tokens (en/fa, ZWNJ kept inside words), CJK chars; metrics: en/fa token-F1, ja char-bigram F1
-- [ ] boilerplate vocabulary (en/fa/ja) as feature regexes (مطالب مرتبط، نظرات، برچسب‌ها … / 関連記事、コメント、広告 …)
-- [ ] tests for every parser (table-driven)
+### P2 — Multilingual layer  ✅
+- [x] dates: digits (Arabic-Indic/Persian/full-width), Jalali→Gregorian, tabular Hijri (flagged approximate), Persian + Dari + Hijri +
+      Persian-Gregorian month names, Japanese eras/kanji numerals/午後, English/ISO/epoch; relative phrases flagged
+- [x] language detection (fa vs ar via Persian yeh/kaf + پچژگ; ja via kana), ZWNJ preserved, CJK word counting, ja bigram metric
+- [x] en/fa/ja class + boilerplate vocabulary in features; 55 tests
 
-### P3 — Data pipeline
-- [ ] `training/download.py`: NewsXLM (parquet column projection, language filter, resumable), WebMainBench, D3–D5, optional CC-NEWS
-- [ ] `training/labels.py`: gold xpaths/text → block labels; metadata labels
-- [ ] `training/build_dataset.py`: HTML → feature rows → parquet cache (per language)
-- [ ] `training/splits.py`: GroupKFold by registrable domain; frozen test sets (NewsXLM fa/ja/en by site, WebMainBench en/ja)
+### P3 — Data pipeline  ✅ (NewsXLM loader written, not runnable from this sandbox)
+- [x] RSS crawler (en/fa/ja) + index pages as negatives; silver labels (metadata, JSON-LD articleBody, consensus body)
+- [x] feature datasets (block / container / title / author / date / page), GroupKFold by registrable domain
+- [x] `training/newsxlm.py`: parquet column projection + language row-group filter, resumable, → labels converter
+- [!] HF file downloads were HTTP 429 from the sandbox IP → **run the NewsXLM download on your machine** (see dev/DATA.md)
+- [ ] wire WebMainBench (en/ja) as an independent evaluation set
+- [ ] optional: html-boilerplate-labeled block labels; CC-NEWS distant labels
 
-### P4 — Training
-- [ ] `training/train.py`: heads (body-block, container, title, author, date, isArticle) with class weights, early stopping, calibration
-- [ ] export → `minixtract/models/model.json.gz` (+ `feature_names`, `model_card`)
-- [ ] **smoke run** on a small sample (≈60–100 pages/lang) to prove end-to-end; commit smoke model
-- [ ] `configs/en_fa_ja.yaml`: full-training config for the user
+### P4 — Training  ✅ smoke · ⏳ full (user-run)
+- [x] LightGBM heads (body, container, title, author, date, page), early stopping, Platt calibration on OOF,
+      export to NumPy trees (verified identical to LightGBM raw scores), model card
+- [x] smoke run on 104 RSS pages (en/fa/ja) → `minixtract/models/smoke.json.gz` (91 KB) + `SMOKE_MODEL_CARD.md`
+- [ ] full run with NewsXLM gold labels (`configs/full.yaml`) — one command on the user's machine
 
-### P5 — Evaluation & benchmarks
-- [ ] `training/evaluate.py`: token-F1 (en/fa) / char-bigram F1 (ja), pass@0.90, field accuracy, all-four
-- [ ] baselines: trafilatura, readability-lxml, reference `webxtract` via Node (optional adapter)
-- [ ] `benchmarks/RESULTS.md` generated
+### P5 — Evaluation  ✅
+- [x] body F1 (tokens / ja bigrams), pass@0.90, title/author/date accuracy, all-4, isArticle; baselines trafilatura + readability
+- [x] site-level holdout in `run_pipeline` (every 3rd registrable domain excluded from training)
+- [x] `benchmarks/RESULTS.md` generated
 
-### P6 — Polish & handoff
-- [ ] README quick start (install, extract, train, evaluate)
-- [ ] dev docs finalised (ARCHITECTURE, DATA, BENCHMARKS, REFERENCE, HANDOFF, DEVLOG)
-- [ ] push all; tag `v0.1.0-smoke`
+### P6 — Polish & handoff  ✅ (this commit)
+- [x] README quick start, dev docs (ARCHITECTURE, DATA, BENCHMARKS, REFERENCE, HANDOFF, DEVLOG)
+
+### Next steps (recommended order)
+1. Run the NewsXLM download + full training on a machine with HF access; check `MODEL_CARD.md` OOF metrics.
+2. Evaluate on NewsXLM fa/ja with the reference's protocol (pass@0.90) and compare with `dev/BENCHMARKS.md`.
+3. Speed: cache class-flag regexes per element, vectorise windows (~5× expected).
+4. Add WebMainBench evaluation and, if fa/ja gold data is thin, CC-NEWS distant labels.
 
 ## 6. Risks / open questions
 - NewsXLM license is not stated → user must decide on use; code keeps sources pluggable.

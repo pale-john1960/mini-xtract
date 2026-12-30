@@ -102,7 +102,7 @@ def run_readability(html: str, url) -> dict:
 
 
 def run_heuristic(html: str, url, lang) -> dict:
-    return extract(html, url=url, model=None, lang=lang)
+    return extract(html, url=url, model=False, lang=lang)
 
 
 def run_model(html: str, url, lang, model) -> dict:
@@ -117,7 +117,7 @@ def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en"
     model = load_model(model_path) if model_path else None
     hosts = {h.strip() for h in hosts} if hosts else None
     pages = defaultdict(list)
-    for line in Path(labels_path).read_text(encoding="utf-8").splitlines():
+    for line in Path(labels_path).read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         lab = json.loads(line)
