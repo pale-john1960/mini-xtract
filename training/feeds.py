@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -16,7 +17,10 @@ from pathlib import Path
 
 from .cache import Cache
 
-UA = "minixtract/0.1 (+https://github.com/pale-john1960/mini-xtract; research crawler; contact via repo issues)"
+# Browser-like headers (requested by the user): many news sites answer 403 to unknown bots. Still polite:
+# a delay between requests and only a handful of pages per feed. Override with MINIXTRACT_UA.
+UA = os.environ.get("MINIXTRACT_UA") or (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 # Public feeds. `kind` is "article" for news feeds and "index" for section/home pages used as negatives.
 FEEDS = {
@@ -60,7 +64,7 @@ def http_get(url: str, timeout: int = 15) -> bytes:
     parts = urllib.parse.urlsplit(url)
     url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, urllib.parse.quote(parts.path, safe="/%:@!$&'()*+,;=~.-[]"),
                                    urllib.parse.quote(parts.query, safe="=&%:+,;/?@~"), parts.fragment))
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 

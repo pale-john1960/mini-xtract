@@ -22,31 +22,51 @@ All sources are public. Nothing raw is committed to the repository (`data/` is g
 
 ## How the NewsXLM download works (and what the log shows)
 The loader never downloads the ~48 GB dataset. For every parquet shard it opens the file over HTTP with **range
-requests** (`training/newsxlm.py: HttpRangeFile`), reads the parquet footer, scans the small `language` column of
-each row group, and fetches the `html`/`annotations` columns only for row groups that contain a wanted language.
-Every request is one console line with its real result, e.g.
+requests** (`training/newsxlm.py: HttpRangeFile`), reads the parquet footer (one request for the last 64 KB, which also
+reports the file size), scans the small `language` column of each row group, and fetches the `html`/`annotations`
+columns only for row groups that contain a wanted language.
+
+**Why one "resolve" per shard.** Hugging Face meters its *resolver* links (anything with `/resolve/`) per IP address
+(anonymous) or per account (token), in 5-minute windows; storage (CDN) reads are not metered that way. So the first
+request of a shard resolves the signed storage link once, and every further range read of that shard goes straight to
+storage. A shard costs **1 metered request** instead of 10–17. Every request is one console line with its real result:
 
 ```
 open [transport=https]: https://huggingface.co/datasets/ispras-crawlers/newsxlm/resolve/refs%2Fconvert%2Fparquet/default/train/0031.parquet
-  GET 0031.parquet [bytes=0-0] -> 206 1 B via <cdn host> (1 redirect)
+  resolve 0031.parquet -> 302 -> <storage host> (signed link valid 55 min; the remaining reads of this shard go straight to storage)
+  GET 0031.parquet [bytes=-65536] -> 206 65,536 B (file tail: size + parquet footer)
   GET 0031.parquet [bytes=312345600-312410623] -> 206 65,024 B
   shard: 176 rows in 4 row group(s); scanning language column for ['en', 'fa', 'ja']
   row group 1/4: {'en': 12, 'ja': 3} wanted rows — reading html+annotations
   cache: writing .tmp-9f21c3ab.html.gz → newsxlm/en/<uuid>.html.gz (184,221 B raw)      # temp file, same folder
   cache: saved newsxlm/en/<uuid>.html.gz ← 31,204 B gz (sha256 1b2c3d4e5f, from https://huggingface.co/…/0031.parquet)
-  downloaded 9.42 MB in 7 request(s)
+  downloaded 9.42 MB in 7 request(s): 1 to the rate-limited resolver, 6 straight to storage
 [32/165] +14 pages (11.3s, traffic 203 MB) total={'en': 201, 'fa': 44, 'ja': 39}
 ```
 
-`state.json` (`data/cache/newsxlm/`): `done_shards` (never read again), `traffic_bytes` (budget used),
+Requests carry browser-like headers (`User-Agent`, `Accept`, `Accept-Language`; override with `MINIXTRACT_UA`).
+Hugging Face accepts any client — its limit is per IP, not per User-Agent — but news sites crawled for RSS pages often
+reject unknown bots, so the crawler uses the same headers.
+
+**Every stored file is checked.** Pages are only stored if they parse as HTML (> 500 bytes, contains `<`), each file's
+sha256 is recorded, and **Verify cache** (or `python -m training.newsxlm --verify`) re-hashes everything; broken files
+are removed and fetched again. Shard bytes are parsed by the parquet reader, so corrupt reads fail loudly instead of
+producing bad pages.
+
+**Steps, not a hard limit.** Each click on **Download data** reads up to `newsxlm.max_mb` (default 600 MB) from the
+dataset in one step and then stops with "step complete". Click again to continue: finished shards are skipped, nothing
+is downloaded twice. The target is `newsxlm.max_per_lang` gold pages per language (default 400 → ~1,200 pages, well
+under 1 GB of extracted training data). To train on more, raise `max_per_lang` in `configs/full.yaml` and keep stepping.
+
+`state.json` (`data/cache/newsxlm/`): `done_shards` (never read again), `traffic_bytes` (read in all steps so far),
 `failed_shards` (last error per shard; retried on the next run and removed once a shard succeeds) and
 `skipped_shards` (per run: shards that answered 404). **No shard is ever skipped permanently.**
 
 ## Troubleshooting the download
-- **`429 rate-limited; waiting Ns`** — Hugging Face limits anonymous downloads per IP. The loader waits and retries
-  automatically (10 → 20 → 40 → 60 → 90 s per request, honouring `Retry-After`), resumes from the cache, and if two
-  shards in a row stay rate-limited it stops with a message instead of looping through all shards. Cached pages are
-  kept; clicking **Download data** again continues where it stopped.
+- **`429 rate-limited (resolver quota per IP), quota resets in Ns`** — Hugging Face limits resolver requests per IP.
+  The loader waits exactly the reset time Hugging Face reports (`RateLimit` header; otherwise 10 → 20 → 40 → 60 → 90 s),
+  retries automatically, resumes from the cache, and if two shards in a row stay rate-limited it stops with a message
+  instead of looping through all shards. Cached pages are kept; clicking **Download data** again continues.
   To raise the limit, create a free read-access token at <https://huggingface.co/settings/tokens> and paste it into
   the **Hugging Face token** field of the Data card (stored in `data/settings.json`, mode 600, never shown again,
   used only for this download) — or set `HF_TOKEN` in the environment before starting the server.

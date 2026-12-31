@@ -8,6 +8,7 @@ import os
 import random
 import re
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -17,23 +18,48 @@ from test_cache import _page, _write_shard
 
 
 class RangeServer:
-    """Serves one blob with Range support; the first `rate_limit_first` requests answer 429 (Retry-After: 1)."""
+    """Serves one blob with Range support.
 
-    def __init__(self, blob: bytes, rate_limit_first: int = 0, token: str | None = None):
+    redirect=True mimics Hugging Face: `/resolve/<name>` answers 302 -> `/storage/<name>?X-Amz-Expires=600`
+    (a signed link) and only `/storage/` serves bytes. `rate_limit_first` makes the first N requests answer 429
+    with HF's `RateLimit` header; `expire_after` makes the storage link answer 403 once it has been used N times.
+    """
+
+    def __init__(self, blob: bytes, rate_limit_first: int = 0, token: str | None = None, redirect: bool = False,
+                 expire_after: int | None = None):
         self.blob, self.hits, self.token_required = blob, [], token
+        self.expire_after, self.storage_hits = expire_after, 0
         outer = self
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
-                outer.hits.append((self.headers.get("Range"), self.headers.get("Authorization")))
-                if outer.token_required and self.headers.get("Authorization") != f"Bearer {outer.token_required}":
+                path = urllib.parse.urlparse(self.path).path
+                is_storage = path.startswith("/storage/")
+                outer.hits.append((self.headers.get("Range"), self.headers.get("Authorization"), is_storage))
+                if outer.token_required and not is_storage and self.headers.get("Authorization") != f"Bearer {outer.token_required}":
                     self.send_response(401); self.send_header("Content-Length", "0"); self.end_headers(); return
                 if len(outer.hits) <= rate_limit_first:
-                    self.send_response(429); self.send_header("Retry-After", "1"); self.send_header("Content-Length", "0")
-                    self.end_headers(); return
+                    self.send_response(429); self.send_header("RateLimit", '"resolvers";r=0;t=1')
+                    self.send_header("Content-Length", "0"); self.end_headers(); return
+                if is_storage:
+                    outer.storage_hits += 1
+                    if outer.expire_after is not None and outer.storage_hits > outer.expire_after:
+                        outer.storage_hits = 0
+                        self.send_response(403); self.send_header("Content-Length", "0"); self.end_headers(); return
+                elif redirect:
+                    self.send_response(302)
+                    self.send_header("Location", f"/storage/shard.parquet?X-Amz-Expires=600&sig=abc")
+                    self.send_header("Content-Length", "0"); self.end_headers(); return
                 rng = self.headers.get("Range")
                 size = len(outer.blob)
-                if rng:
+                body = None
+                if rng and rng.startswith("bytes=-"):
+                    n = min(int(rng[7:]), size)
+                    start, end, status = size - n, size - 1, 206
+                    body = outer.blob[start:]
+                    self.send_response(status)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                elif rng:
                     m = re.match(r"bytes=(\d+)-(\d*)$", rng)
                     start = int(m.group(1))
                     end = min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
@@ -54,9 +80,18 @@ class RangeServer:
                 pass
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/shard.parquet"
+        port = self.httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{port}/{'resolve' if redirect else ''}{'/' if redirect else ''}shard.parquet"
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
+
+    @property
+    def resolver_hits(self):
+        return [h for h in self.hits if not h[2]]
+
+    @property
+    def storage_hits_(self):
+        return [h for h in self.hits if h[2]]
 
     def close(self):
         self.httpd.shutdown()
@@ -75,8 +110,8 @@ def test_range_file_reads_exact_bytes_with_read_ahead(scale0):
     try:
         logs = []
         fh = newsxlm.HttpRangeFile(srv.url, log=logs.append)
-        assert fh.seek(0, 2) == len(blob)             # size probe: bytes=0-0
-        assert srv.hits[0][0] == "bytes=0-0"
+        assert fh.seek(0, 2) == len(blob)             # one suffix request: size + footer
+        assert srv.hits[0][0] == "bytes=-65536"
         rnd = random.Random(2)
         for _ in range(40):                           # random reads match the blob byte for byte
             pos = rnd.randrange(len(blob))
@@ -105,9 +140,10 @@ def test_range_file_retries_rate_limit_then_succeeds(scale0):
         logs = []
         fh = newsxlm.HttpRangeFile(srv.url, log=logs.append, backoff=(1, 1, 1, 1))
         assert fh.read(1000) == blob[:1000]
-        assert fh.n_rate_limited == 2 and fh.n_requests == 4 and len(srv.hits) == 4   # probe: 2x429 + 206, then the data read
+        assert fh.n_rate_limited == 2 and fh.n_requests == 4 and len(srv.hits) == 4   # tail: 2x429 + 206, then the data read
         assert sum("429 rate-limited" in m for m in logs) == 2
         assert any("token" in m for m in logs)        # tells the user how to raise the limit
+        assert any("quota resets in 1s" in m for m in logs)   # HF's RateLimit header is honoured
     finally:
         fh.close()
         srv.close()
@@ -307,3 +343,55 @@ def test_missing_shard_is_skipped_but_not_permanently(scale0, tmp_path):
     state = json.loads((tmp_path / "cache" / "newsxlm" / "state.json").read_text())
     assert res["pages"] == {"en": 1} and res["failed_shards"] == 0
     assert str(tmp_path / "nope.parquet") in state["skipped_shards"] and shard.name not in state["skipped_shards"]
+
+
+def test_resolver_is_used_once_per_shard(scale0):
+    """Hugging Face meters /resolve/ requests per IP: one resolve, every range read straight to storage."""
+    blob = os.urandom(2_000_000)
+    srv = RangeServer(blob, redirect=True, token="hf_secret")
+    try:
+        logs = []
+        fh = newsxlm.HttpRangeFile(srv.url, log=logs.append, token="hf_secret")
+        assert fh.seek(0, 2) == len(blob)
+        fh.seek(0)
+        assert fh.read(700_000) == blob[:700_000]       # several max_block-sized storage reads
+        fh.seek(1_500_000)
+        assert fh.read() == blob[1_500_000:]
+        assert fh.n_resolver == 1 and fh.n_storage == 3   # tail + two data reads, all straight to storage
+        assert len(srv.resolver_hits) == 1 and srv.resolver_hits[0][1] == "Bearer hf_secret"
+        assert all(h[1] is None for h in srv.storage_hits_)     # the token never leaves the resolver host
+        assert any("signed link valid 10 min" in m for m in logs)
+        assert any("-> 302 ->" in m for m in logs)
+    finally:
+        fh.close()
+        srv.close()
+
+
+def test_expired_signed_link_is_resolved_again(scale0):
+    blob = os.urandom(1_000_000)
+    srv = RangeServer(blob, redirect=True, expire_after=1)      # link dies after one storage read
+    try:
+        fh = newsxlm.HttpRangeFile(srv.url, log=lambda m: None)
+        assert fh.seek(0, 2) == len(blob)
+        fh.seek(100_000)
+        assert fh.read(500_000) == blob[100_000:600_000]
+        assert fh.n_resolver >= 2 and len(srv.resolver_hits) >= 2
+    finally:
+        fh.close()
+        srv.close()
+
+
+def test_shard_over_resolver_redirect(scale0, tmp_path):
+    rows = [_page("fa", i) for i in range(2)] + [_page("en", 1)]
+    shard = tmp_path / "0000.parquet"
+    _write_shard(shard, rows)
+    srv = RangeServer(shard.read_bytes(), redirect=True)
+    try:
+        local, _ = newsxlm.shard_records(str(shard), {"fa"}, log=lambda m: None)
+        logs = []
+        remote, nbytes = newsxlm.shard_records(srv.url, {"fa"}, log=logs.append)
+        assert [r["uuid"] for r in remote] == [r["uuid"] for r in local] == ["fa-000", "fa-001"]
+        assert len(srv.resolver_hits) == 1 and len(srv.storage_hits_) >= 1   # tiny shard: the tail request holds it all
+        assert any("1 to the rate-limited resolver" in m for m in logs)
+    finally:
+        srv.close()

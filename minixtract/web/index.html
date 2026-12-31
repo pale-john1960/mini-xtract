@@ -374,7 +374,7 @@ footer a:hover{color:var(--text)}
           <button class="btn primary small" id="dlBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16"/></svg>Download data</button>
           <button class="btn small" id="verifyBtn">Verify cache</button>
         </div>
-        <div class="hint" id="dataHint">Up to 400 pages per language. The 600 MB budget is the total amount of dataset data used for training — what is read from the NewsXLM shards; the compressed pages kept on disk are smaller. Nothing is downloaded twice: every file is verified and skipped on reruns.</div>
+        <div class="hint" id="dataHint">Up to 400 gold-labelled pages per language (about 1,200 pages, well under 1 GB of training data). Each click reads up to 600 MB from the dataset in one step — if the languages are not complete yet, click <b>Download data</b> again and it continues where the step stopped. Nothing is downloaded twice: every file is verified and skipped on reruns.</div>
         <div class="token-row">
           <input class="input" id="hfToken" type="password" autocomplete="off" spellcheck="false" placeholder="hf_…  Hugging Face token (optional — raises the download rate limit)">
           <button class="btn small" id="tokenBtn">Save token</button>
@@ -393,7 +393,7 @@ footer a:hover{color:var(--text)}
       </div>
       <div class="lab-col">
         <h3><span class="num">3</span>Report</h3>
-        <div class="sub">Model card and the evaluation table written by the last training run.</div>
+        <div class="sub">Latest model test (on the labelled pages) and the model card of the last training run.</div>
         <div class="md" id="report"><span style="color:var(--dim)">No report yet — train a model to see per-field accuracy.</span></div>
       </div>
     </div>
@@ -498,21 +498,36 @@ footer a:hover{color:var(--text)}
       <div class="stat"><span>NewsXLM · فارسی</span><b class="${nf ? "ok" : ""}">${nf} pages</b></div>
       <div class="stat"><span>NewsXLM · 日本語</span><b class="${nj ? "ok" : ""}">${nj} pages</b></div>
       <div class="stat"><span>RSS pages / labelled</span><b>${d.rss.pages || 0} / ${d.rss.labels || 0}</b></div>
-      <div class="stat"><span>Transferred / budget</span><b>${(d.newsxlm.traffic_mb || 0)} MB / 600 MB</b></div>
+      <div class="stat"><span>Read from dataset (all steps)</span><b>${(d.newsxlm.traffic_mb || 0)} MB</b></div>
+      <div class="stat"><span>Shards finished</span><b>${d.newsxlm.shards_done || 0}</b></div>
       <div class="stat"><span>Cache on disk</span><b>${fmtBytes(d.bytes || 0)}</b></div>`;
     const heads = Object.entries(m.heads || {});
     const others = list.filter((mm) => mm.kind === "trained" && !mm.latest);
+    const latest = list.find((mm) => mm.latest) || null;          // registry entry of model.json.gz (has its test result)
+    const evOf = (mm) => { const r = ((mm.evaluation || {}).rows || []).find((x) => x.extractor === "model"); return r || null; };
+    const evRows = (mm) => ((mm.evaluation || {}).rows || []).filter((x) => x.extractor === "model");
+    const evText = (mm) => {
+      const rs = evRows(mm);
+      if (!rs.length) return "not tested yet";
+      const avg = (k) => { const v = rs.map((r) => r[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+      const f = (x, d = 0) => x == null ? "—" : x.toFixed(d);
+      return `tested: ${rs.reduce((a, r) => a + (r.pages || 0), 0)} pages · body F1 ${f(avg("body_mean_f1"), 2)} · `
+        + `title ${f(avg("title_acc"))}% · author ${f(avg("author_acc"))}% · date ${f(avg("date_acc"))}%`;
+    };
     $("#modelStats").innerHTML = `
       <div class="stat"><span>Active model (Auto)</span><b class="${kind === "trained" ? "ok" : kind === "smoke" ? "warn" : ""}">${kind}</b></div>
       <div class="stat"><span>Saved to</span><b class="mono-x" style="font-size:12px">${m.file ? esc(m.file) : "—"}</b></div>
       <div class="stat"><span>Created</span><b>${m.created ? esc(fmtWhen(m.created)) : "—"}</b></div>
       <div class="stat"><span>Size</span><b>${m.bytes ? fmtBytes(m.bytes) : "—"}</b></div>
       ${heads.map(([h, v]) => `<div class="stat"><span>head · ${h}</span><b>${v.trees} trees · ${v.features} feats</b></div>`).join("")}
-      ${others.length ? `<div class="model-list"><div class="sub" style="margin-top:10px">Earlier training runs — pick one in the Model menu above</div>${
-        others.map((mm) => `<div class="stat"><span>${esc(mm.id)} · ${fmtBytes(mm.bytes || 0)}${esc(f1of(mm))}</span><button class="btn small danger" data-del="${esc(mm.id)}" title="Delete this copy">delete</button></div>`).join("")}</div>` : ""}`;
+      <div class="stat"><span>Test on labelled pages</span><button class="btn small" data-test="model" title="Score this model on the downloaded labelled pages (body F1, title, author, date)">Test latest</button></div>
+      ${latest && evOf(latest) ? `<div class="stat"><span>Latest model · tested ${esc(fmtWhen((latest.evaluation || {}).created || ""))}</span><b>${esc(evText(latest).replace("tested: ", ""))}</b></div>` : ""}
+      ${others.length ? `<div class="model-list"><div class="sub" style="margin-top:10px">Earlier training runs — pick one in the Model menu above, or test it</div>${
+        others.map((mm) => `<div class="stat"><span>${esc(mm.id)} · ${fmtBytes(mm.bytes || 0)}${esc(f1of(mm))}<br><small>${esc(evText(mm))}</small></span><span style="white-space:nowrap"><button class="btn small" data-test="${esc(mm.id)}">Test</button> <button class="btn small danger" data-del="${esc(mm.id)}" title="Delete this copy">delete</button></span></div>`).join("")}</div>` : ""}`;
     $("#mlHint").style.display = status.extras.lightgbm ? "none" : "";
     // report: model card + results
     const rep = [];
+    if (status.evaluation && status.evaluation.markdown) rep.push(`## Test result — ${status.evaluation.id}\n\n${status.evaluation.markdown}\n\n(body F1 and pass-rate per language; \`heuristic\` = extraction without any model, for comparison)`);
     if (status.model_card) rep.push(status.model_card);
     if (status.results) rep.push(status.results.replace(/^# .*$/m, "").trim());
     $("#report").innerHTML = rep.length ? md(rep.join("\n\n")) : '<span style="color:var(--dim)">No report yet — train a model to see per-field accuracy.</span>';
@@ -674,8 +689,9 @@ footer a:hover{color:var(--text)}
   // ---------- jobs
   let polls = 0;
   $("#stopBtn").onclick = async () => { try { await api("/api/job/cancel", {}); } catch (e) { toast(e.message, false); } };
-  async function startJob(kind) {
-    try { await api("/api/job/" + kind, {}); lastLogLen = 0; $("#log").textContent = ""; pollJob(); } catch (e) { toast(e.message, false); }
+  let noticedJob = null;
+  async function startJob(kind, body = {}) {
+    try { await api("/api/job/" + kind, body); lastLogLen = 0; $("#log").textContent = ""; noticedJob = null; pollJob(); } catch (e) { toast(e.message, false); }
   }
   $("#dlBtn").onclick = () => startJob("download");
   $("#trainBtn").onclick = () => startJob("train");
@@ -686,10 +702,13 @@ footer a:hover{color:var(--text)}
     catch (e) { toast(e.message, false); }
   };
   $("#modelStats").addEventListener("click", async (e) => {
-    const id = e.target && e.target.dataset ? e.target.dataset.del : null;
-    if (!id) return;
-    if (!confirm(`Delete the model copy ${id}? The latest model and the smoke model stay.`)) return;
-    try { await api("/api/model/delete", {id}); toast("deleted " + id); refreshStatus(); } catch (err) { toast(err.message, false); }
+    const t = e.target && e.target.dataset ? e.target.dataset : null;
+    if (!t) return;
+    if (t.test) { await startJob("evaluate", {model: t.test}); return; }
+    if (t.del) {
+      if (!confirm(`Delete the model copy ${t.del}? The latest model and the smoke model stay.`)) return;
+      try { await api("/api/model/delete", {id: t.del}); toast("deleted " + t.del); refreshStatus(); } catch (err) { toast(err.message, false); }
+    }
   });
   const colorize = (l) => { const s = esc(l); if (/Traceback|Error|failed/.test(l)) return `<span class="e">${s}</span>`; if (/done|saved|ok=/.test(l)) return `<span class="g">${s}</span>`; if (/^\[/.test(l)) return `<span class="k">${s}</span>`; if (/budget|caps|holdout/.test(l)) return `<span class="w">${s}</span>`; return s; };
   async function pollJob() {
@@ -704,6 +723,12 @@ footer a:hover{color:var(--text)}
         $("#progBar").style.width = (job.progress * 100) + "%"; $("#progTxt").textContent = job.state === "running" ? Math.round(job.progress * 100) + "%" : "";
         if (job.lines.length !== lastLogLen) { lastLogLen = job.lines.length; $("#log").innerHTML = job.lines.map(colorize).join("\n"); $("#log").scrollTop = $("#log").scrollHeight; }
         if (job.state === "failed") toast(job.error || "job failed", false);
+        if (job.state === "done" && noticedJob !== job.id) {
+          noticedJob = job.id;
+          if (/step complete/.test(job.label || "")) toast("Download step complete — click Download data again to continue");
+          else if (job.kind === "evaluate") toast("Model tested — results are in the Model panel and the Report");
+          else if (job.kind === "train") toast("Model trained — it is now the active model; test it from the Model panel");
+        }
       }
       ["dlBtn","trainBtn","verifyBtn"].forEach((id) => $("#" + id).disabled = !!(job && job.state === "running"));
       if (job && job.state === "running") {

@@ -7,9 +7,12 @@ Newest entries at the bottom. Each entry: date, what was done, decisions, comman
 - Models: heuristic default until trained; `minixtract/models/smoke.json.gz` (demo). Each training run writes
   `model.json.gz` (latest) + `model-YYYYMMDD-HHMMSS.json.gz`; the UI's Model menu lists them all (`web/models.py`)
 - Data: `data/cache/` (sha256 manifest; verify + refetch only broken pages; NewsXLM ≤ 400 pages/lang, ≤ 600 MB data)
-- NewsXLM download: own HTTP range reader (`HttpRangeFile`) with explicit status codes; 429 → wait/retry, never
-  "missing"; optional HF token in the Data card (`data/settings.json`)
-- Web UI: `python -m minixtract.web` → Download data → Train → extract (84 tests passing, ~12 s)
+- NewsXLM download: `HttpRangeFile` resolves the signed storage link once per shard (1 metered request per shard),
+  waits the exact `RateLimit` reset time on 429, never records "missing"; 600 MB is a *step* (click again to continue);
+  optional HF token in the Data card (`data/settings.json`)
+- Model testing: **Test** button per trained model → evaluate job → results in the Model panel and Report
+  (`data/evaluations/<id>.json`)
+- Web UI: `python -m minixtract.web` → Download data → Train → Test → extract (88 tests passing, ~14 s)
 - Not exercisable from the sandbox: a successful HF shard read (sandbox IP is rate-limited) — the range reader is
   verified against a local range server (incl. 429/401/416) and against GitHub raw (redirects + 206)
 
@@ -103,4 +106,30 @@ P1 core library → P2 multilingual → P3 data → P4 smoke training → P5 eva
 ### Gotchas
 - `Path("x.json.gz").stem` is `x.json` — derive model ids and card names from the filename instead.
 - Background server for UI checks: `python -m minixtract.web --port N --no-browser` (no `--quiet` flag).
+
+## 2026-12-31 — Session 3: fewer metered requests, step-wise download, model testing
+### Facts established (why the download kept failing for the user)
+- HF rate limits apply to **resolver** URLs (`/resolve/…`) per IP (anonymous) / per account (token) in 5-minute
+  windows; storage/CDN reads are not in that bucket. A 429 carries a `RateLimit` header with the reset time (no
+  `Retry-After`). Source: https://huggingface.co/docs/hub/en/rate-limits
+- The previous reader followed the redirect on *every* range read → 10–17 metered requests per shard.
+- The datasets-server `/filter`, `/search` (503 "index loading") and `/rows?columns=language` (422 scan limit) cannot
+  replace the shard scan; `/rows` without filtering would transfer far too much.
+- A browser User-Agent changes nothing against HF (429 identical with a Chrome UA); the limit is per IP.
+### Changes
+- `HttpRangeFile`: first request per shard resolves the signed storage link (302 → cached until it expires, parsed from
+  `X-Amz-Expires`/`Expires`; 403 → resolve again); all further range reads go straight to storage and carry no token.
+  The size probe is one suffix-range request (`bytes=-65536`) that also fetches the parquet footer.
+  429 waits honour the `RateLimit` `t=` reset time. Browser-like headers by default (`MINIXTRACT_UA` overrides).
+- `download()`: `max_mb` is now a per-run **step** ("step complete — click Download data again to continue") instead of
+  a permanent stop; result carries `step_complete` / `more_shards`; the UI toasts and keeps the job label.
+- RSS crawler uses the same browser-like headers (news sites do block unknown bots).
+- Evaluate job (`POST /api/job/evaluate {model}`) + **Test** buttons in the Model panel; results per model in
+  `data/evaluations/<id>.json`, shown in the Model panel (pages, body F1, title/author/date accuracy averaged over
+  languages) and as the first section of the Report, next to the no-model heuristic for comparison.
+- Job consoles no longer capture the server's HTTP access log (it wrote to the redirected stderr).
+### Verification
+- 88 tests: resolver used once per shard, token sent to the resolver only, expired link re-resolved, `RateLimit`
+  wait, shard over redirect == local, step budget resumes, evaluate job API; Playwright: Test → result row + Report.
+- Still not exercisable from the sandbox: a successful HF read (this IP is rate-limited at the CDN edge).
 

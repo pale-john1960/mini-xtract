@@ -17,6 +17,7 @@ import base64
 import gzip
 import ipaddress
 import json
+import re
 import socket
 import sys
 import time
@@ -36,6 +37,7 @@ REPO = ROOT.parent.parent          # repository root (configs, training, benchma
 SMOKE_MODEL = ROOT.parent / "models" / "smoke.json.gz"
 MAX_BODY = 32 * 1024 * 1024
 FETCH_UA = "Mozilla/5.0 (compatible; minixtract/" + __version__ + " +local web UI)"
+_STDERR = sys.stderr            # captured at import: job consoles redirect sys.stderr, the access log must not leak into them
 lang_names = {"en": "English", "fa": "فارسی", "ja": "日本語", "ar": "العربية", "zh": "中文", "ru": "Русский", "other": "—"}
 
 
@@ -127,13 +129,43 @@ def data_info(cache_dir: Path) -> dict:
     return info
 
 
+def evaluations_dir(cache_dir: Path) -> Path:
+    return Path(cache_dir).parent / "evaluations"
+
+
+def load_evaluation(cache_dir: Path, model_id: str) -> dict | None:
+    p = evaluations_dir(cache_dir) / f"{model_id}.json"
+    if not p.is_file() or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", model_id):
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return {"created": data.get("created"), "rows": data.get("rows", []), "markdown": data.get("markdown")}
+
+
+def latest_evaluation(cache_dir: Path) -> dict | None:
+    d = evaluations_dir(cache_dir)
+    best = None
+    if d.is_dir():
+        for p in d.glob("*.json"):
+            ev = load_evaluation(cache_dir, p.stem)
+            if ev and (best is None or (ev["created"] or "") > (best[1]["created"] or "")):
+                best = (p.stem, ev)
+    return {"id": best[0], **best[1]} if best else None
+
+
 def status(cache_dir: Path, jobs: JobManager) -> dict:
     card = DEFAULT_MODEL_PATH.with_name("MODEL_CARD.md")
     results = REPO / "benchmarks" / "RESULTS.md"
+    models = model_registry.list_models()
+    for m in models:
+        m["evaluation"] = load_evaluation(cache_dir, m["id"])
     return {
         "version": __version__,
         "model": model_info(),
-        "models": model_registry.list_models(),
+        "models": models,
+        "evaluation": latest_evaluation(cache_dir),
         "data": data_info(cache_dir),
         "settings": user_settings.public_view(cache_dir),
         "extras": {k: _importable(k) for k in ("lightgbm", "pandas", "pyarrow", "requests", "trafilatura", "readability")},
@@ -181,9 +213,10 @@ class Handler(BaseHTTPRequestHandler):
     jobs: JobManager = JobManager()
     quiet: bool = False
 
-    def log_message(self, fmt, *args):  # quieter default logging
-        if not self.quiet:
-            sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+    def log_message(self, fmt, *args):  # terminal log only: never the UI's own API polling, never inside a job console
+        if self.quiet or self.path.startswith("/api/"):
+            return
+        _STDERR.write("%s - %s\n" % (self.address_string(), fmt % args))
 
     # ---- helpers
     def _json(self, obj, status=200):
@@ -256,6 +289,14 @@ class Handler(BaseHTTPRequestHandler):
                 from .tasks import make_task
 
                 self._json({"job": self.jobs.start(kind, make_task(kind, self.cache_dir, self.jobs))})
+            elif path == "/api/job/evaluate":
+                from .tasks import make_task
+
+                model, label = model_registry.resolve((self._body() or {}).get("model"))
+                if not isinstance(model, str):
+                    raise ValueError("choose an installed model to test")
+                self._json({"job": self.jobs.start("evaluate", make_task("evaluate", self.cache_dir, self.jobs,
+                                                                         {"model": model, "id": label}))})
             else:
                 self.send_error(404)
         except RuntimeError as e:

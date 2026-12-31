@@ -23,11 +23,13 @@ pip install -e ".[ml,data,baselines]"     # 1. install (Python 3.10+)
 python -m minixtract.web                  # 2. run — opens the web UI at http://127.0.0.1:8765
 ```
 In the page: **Download data** (≈ 1,200 gold-labelled pages, < 1 GB, cached — reruns never download a verified
-page again; the console shows every request and where each file is written) → **Train model** (a few minutes; live
+page again; each click reads up to 600 MB in one step, click again to continue; the console shows every request
+and where each file is written) → **Train model** (a few minutes; live
 log) → extract. If Hugging Face rate-limits the download (`429` in the console), paste a free access token
 (<https://huggingface.co/settings/tokens>, read access) into the token field of the Data card — the download
 resumes where it stopped. Every training run saves `minixtract/models/model.json.gz` (the latest model) plus a
-timestamped copy (`model-YYYYMMDD-HHMMSS.json.gz`); pick any of them in the **Model** menu of the extractor.
+timestamped copy (`model-YYYYMMDD-HHMMSS.json.gz`); pick any of them in the **Model** menu of the extractor and
+press **Test** next to a model to score it on the downloaded pages (body F1, title/author/date accuracy).
 Headless equivalents:
 ```bash
 python -m minixtract.web --train          # download + train, then serve

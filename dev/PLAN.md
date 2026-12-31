@@ -143,6 +143,15 @@ Goal: `pip install` → `python -m minixtract.web` → **Download data** → **T
       (validated; resolves inside `minixtract/models/` only), UI Model menu with created/size/body F1, delete copies
 - [x] tests: `tests/test_download_http.py` (local range server), `tests/test_web_models.py`; 84 tests, ~12 s
 
+### P9 — Frugal download + step-wise budget + model testing  ✅
+- [x] resolver-once per shard (signed storage link cached), suffix-range size/footer probe, `RateLimit` reset waits,
+      browser-like headers (`MINIXTRACT_UA`), token only ever sent to the resolver
+- [x] `max_mb` = step per click (resumable, "click again to continue"), never a permanent stop; per-language target
+      unchanged (400 → ~1,200 pages, well under 1 GB extracted data)
+- [x] evaluate job + **Test** buttons; per-model results in the Model panel and Report; clean job consoles
+- [x] RSS crawler uses browser-like headers
+- [!] the user's machine is the only place a full HF read can be verified — read the console lines if it fails
+
 ### Next steps (recommended order)
 1. Run the NewsXLM download + full training on a machine with HF access; check `MODEL_CARD.md` OOF metrics.
 2. Evaluate on NewsXLM fa/ja with the reference's protocol (pass@0.90) and compare with `dev/BENCHMARKS.md`.

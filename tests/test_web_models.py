@@ -121,3 +121,40 @@ def test_token_from_environment_is_used_when_no_setting(tmp_path, monkeypatch):
     assert view["hf_token_set"] and view["hf_token_source"] == "environment HF_TOKEN" and view["hf_token_masked"] == "hf_en…123"
     user_settings.update(cache_dir, {"hf_token": "hf_settings99"})
     assert user_settings.hf_token(cache_dir) == "hf_settings99"          # the form wins over the environment
+
+
+def test_evaluate_job_scores_the_chosen_model(base_url, tmp_path, monkeypatch):
+    """POST /api/job/evaluate {model: id} runs the evaluation on the labelled pages and stores the result per model."""
+    url, tmp = base_url
+    cache_dir = tmp / "data" / "cache"
+    raw = cache_dir / "rss"
+    raw.mkdir(parents=True)
+    page = ("<html lang=\"en\"><head><title>Hello world</title></head><body><article><p>"
+            + " ".join(f"word{i}" for i in range(120)) + "</p></article></body></html>")
+    import gzip
+    gzip.open(raw / "p.gz", "wb").write(page.encode("utf-8"))
+    (cache_dir / "rss" / "labels.jsonl").write_text(json.dumps({
+        "url": "https://a.example/x", "host": "a.example", "lang": "en", "kind": "article", "file": "rss/p.gz",
+        "title": "Hello world", "date": None, "authors": [], "body": " ".join(f"word{i}" for i in range(120))}) + "\n")
+    # the job uses the config's label/raw paths -> point the server's cache dir at this tmp data dir
+    monkeypatch.setattr(srv.Handler, "cache_dir", cache_dir, raising=False)
+    assert _post(url + "/api/job/evaluate", {"model": "auto"})[0] == 400          # a concrete model is required
+    assert _post(url + "/api/job/evaluate", {"model": "../../evil"})[0] == 400
+    code, r = _post(url + "/api/job/evaluate", {"model": "model-20261230-090000"})
+    assert code == 200 and r["job"]["kind"] == "evaluate"
+    import time
+    for _ in range(100):
+        with urllib.request.urlopen(url + "/api/job", timeout=20) as resp:
+            job = json.loads(resp.read().decode("utf-8"))["job"]
+        if job and job["state"] in ("done", "failed"):
+            break
+        time.sleep(0.2)
+    assert job["state"] == "done", job
+    with urllib.request.urlopen(url + "/api/status", timeout=20) as resp:
+        st = json.loads(resp.read().decode("utf-8"))
+    by_id = {m["id"]: m for m in st["models"]}
+    ev = by_id["model-20261230-090000"]["evaluation"]
+    assert ev and ev["created"] and {r_["extractor"] for r_ in ev["rows"]} == {"heuristic", "model"}
+    assert st["evaluation"]["id"] == "model-20261230-090000" and "body_mean_f1" in st["evaluation"]["markdown"]
+    assert (tmp / "data" / "evaluations" / "model-20261230-090000.json").exists()
+    assert by_id["model"]["evaluation"] is None                   # only the tested copy has a result

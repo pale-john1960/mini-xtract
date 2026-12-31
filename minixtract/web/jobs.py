@@ -113,7 +113,7 @@ class JobManager:
                 job.log(traceback.format_exc())
                 job.finish(f"{type(e).__name__}: {e}")
             else:
-                job.set_progress(1.0, "done")
+                job.set_progress(1.0, job.label or "done")     # keep a label the task set (e.g. "step complete")
                 job.finish()
 
         self._thread = threading.Thread(target=runner, name=f"job-{kind}", daemon=True)

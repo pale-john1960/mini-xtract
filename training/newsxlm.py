@@ -103,17 +103,46 @@ class HttpError(Exception):
         self.url = url
 
 
-class HttpRangeFile(io.RawIOBase):
-    """Seekable read-only file over HTTP range requests with one log line per request.
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0.0.0 Safari/537.36")
 
-    Replaces fsspec's HTTP filesystem, whose error handling masks rate limits as FileNotFoundError.
-    429/5xx responses are retried with backoff (honouring Retry-After); anything else raises HttpError(status).
+
+def _rate_limit_reset(headers) -> float | None:
+    """Seconds until the quota window resets, from HF's `RateLimit: "resolvers";r=0;t=87` header."""
+    ts = [float(x) for x in re.findall(r"\bt=(\d+(?:\.\d+)?)", headers.get("RateLimit") or "")]
+    return max(ts) if ts else None
+
+
+def _signed_url_ttl(url: str) -> int:
+    """How long (s) a signed storage URL stays valid: `X-Amz-Expires` (seconds) or `Expires` (unix time)."""
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    for key in ("X-Amz-Expires", "X-Amz-Date-Expires"):
+        if key in q:
+            try:
+                return max(60, int(q[key][0]))
+            except ValueError:
+                pass
+    if "Expires" in q:
+        try:
+            return max(60, int(q["Expires"][0]) - int(time.time()))
+        except ValueError:
+            pass
+    return 900                                   # unknown: assume 15 minutes
+
+
+class HttpRangeFile(io.RawIOBase):
+    """Seekable read-only file over HTTP range requests, with one log line per request.
+
+    Hugging Face rate-limits its *resolver* (`/resolve/…`) links per IP, so the first request of a shard
+    resolves the signed storage link and caches it; every further range read goes straight to storage and does
+    not count against the resolver quota. 429/5xx are retried (waiting exactly the `RateLimit` reset time when
+    the server sends it); everything else raises HttpError(status).
     """
 
-    UA = "minixtract/0.1 (+https://github.com/pale-john1960/mini-xtract)"
+    UA = BROWSER_UA
 
-    def __init__(self, url: str, log=print, token: str | None = None, timeout: int = 60, min_block: int = 1 << 20,
-                 max_block: int = 16 << 20, backoff=(10, 20, 40, 60, 90), should_stop=None):
+    def __init__(self, url: str, log=print, token: str | None = None, timeout: int = 60, min_block: int = 128 << 10,
+                 max_block: int = 16 << 20, backoff=(10, 20, 40, 60, 90), should_stop=None, ua: str | None = None):
         super().__init__()
         import requests
 
@@ -121,61 +150,132 @@ class HttpRangeFile(io.RawIOBase):
         self.url, self.log, self.timeout, self.min_block, self.max_block = url, log, timeout, min_block, max_block
         self.backoff, self.should_stop = tuple(backoff), should_stop
         self._pos, self._size, self._buf, self._buf_start = 0, None, b"", 0
-        self.bytes_downloaded, self.n_requests, self.n_rate_limited = 0, 0, 0
+        self.bytes_downloaded, self.n_requests = 0, 0
+        self.n_resolver, self.n_storage, self.n_rate_limited = 0, 0, 0
+        self._direct, self._direct_until = None, 0.0     # signed storage URL and when it expires
         self._session = requests.Session()
-        self._session.headers["User-Agent"] = self.UA
-        # Ranges must be raw file bytes: with gzip encoding a server may return decoded/other bytes for the
-        # same offsets (seen on GitHub raw: 1-byte probe -> 0 bytes), which would corrupt the parquet reads.
-        self._session.headers["Accept-Encoding"] = "identity"
-        if token:
-            self._session.headers["Authorization"] = f"Bearer {token}"
+        # Browser-like headers (the user asked for browser-style downloads); HF accepts any client, the limit
+        # is per IP, not per User-Agent. Ranges must be raw bytes, hence identity encoding.
+        self._session.headers.update({
+            "User-Agent": ua or os.environ.get("MINIXTRACT_UA") or self.UA,
+            "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9", "Accept-Encoding": "identity"})
+        self._auth = {"Authorization": f"Bearer {token}"} if token else {}
 
     # ---- http
-    def _get_range(self, start: int, end: int | None) -> bytes:
-        rng = f"bytes={start}-" if end is None else f"bytes={start}-{end}"
+    def _send(self, url: str, rng: str, headers: dict | None = None, allow_redirects: bool = False):
+        """GET a range; returns the response with the body read only for 200/206."""
+        h = {"Range": rng}
+        h.update(headers or {})
+        r = self._session.get(url, headers=h, timeout=self.timeout, allow_redirects=allow_redirects, stream=True)
+        if r.status_code in (200, 206):
+            r._body = r.content
+        else:
+            r._body = b""
+            r.close()
+        return r
+
+    def _resolve(self, rng: str):
+        """First request of a shard: through the rate-limited resolver, caching the signed storage link."""
         name = self.url.rsplit("/", 1)[-1]
         for wait in self.backoff:
             try:
-                r = self._session.get(self.url, headers={"Range": rng}, timeout=self.timeout, allow_redirects=True,
-                                       stream=True)
+                r = self._send(self.url, rng, self._auth)
             except self._requests.RequestException as e:
-                self.log(f"  GET {name} [{rng}] -> network error {type(e).__name__}; retry in {wait}s")
+                self.log(f"  resolve {name} -> network error {type(e).__name__}; retry in {wait}s")
                 self._sleep(wait)
                 continue
             self.n_requests += 1
-            n = int(r.headers.get("Content-Length") or 0)
-            hops = len(r.history)
-            via = f" via {urllib.parse.urlparse(r.url).netloc} ({hops} redirect)" if hops else ""
-            if r.status_code in (200, 206):
-                data = r.content
-                self.bytes_downloaded += len(data)
-                self.log(f"  GET {name} [{rng}] -> {r.status_code} {len(data):,} B{via}")
-                cr = r.headers.get("Content-Range", "")
-                if "/" in cr:
-                    try:
-                        self._size = int(cr.rsplit("/", 1)[1])
-                    except ValueError:
-                        pass
-                elif r.status_code == 200:
-                    self._size = len(data)
-                    if start > 0:
+            self.n_resolver += 1
+            if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+                loc = urllib.parse.urljoin(self.url, r.headers["Location"])
+                ttl = _signed_url_ttl(loc)
+                self._direct, self._direct_until = loc, time.time() + ttl
+                host = urllib.parse.urlparse(loc).netloc
+                self.log(f"  resolve {name} -> {r.status_code} -> {host} (signed link valid {ttl//60} min; "
+                         f"the remaining reads of this shard go straight to storage)")
+                return None
+            if r.status_code in (200, 206):                 # no redirect: the URL itself serves the bytes
+                self._direct, self._direct_until = self.url, float("inf")
+                self.log(f"  GET {name} [{rng}] -> {r.status_code} {len(r._body):,} B")
+                return r
+            if r.status_code == 429 or r.status_code >= 500:
+                self._rate_limited(r, name, rng)
+                self._sleep(self._wait_for(r, wait))
+                continue
+            self.log(f"  resolve {name} -> {r.status_code}")
+            raise HttpError(r.status_code, self.url, (r.text or "")[:200])
+        raise HttpError(429, self.url, "still rate-limited after retries")
+
+    def _rate_limited(self, r, name: str, rng: str):
+        self.n_rate_limited += 1
+        reset = _rate_limit_reset(r.headers)
+        what = "rate-limited (resolver quota per IP)" if r.status_code == 429 else "server error"
+        when = f", quota resets in {reset:.0f}s" if reset else ""
+        hint = " — a free Hugging Face token (Data card) raises the quota" if r.status_code == 429 else ""
+        self.log(f"  GET {name} [{rng}] -> {r.status_code} {what}{when}{hint}")
+
+    @staticmethod
+    def _wait_for(r, default: float) -> float:
+        reset = _rate_limit_reset(r.headers)
+        return min(600, max(default, reset + 1)) if reset else default
+
+    def _get_range(self, start: int, end: int | None) -> bytes:
+        rng = f"bytes={start}-" if end is None else f"bytes={start}-{end}"
+        name = self.url.rsplit("/", 1)[-1]
+        last = 429
+
+        def gave_up():
+            return HttpError(last, self.url, f"gave up on [{rng}] after {len(self.backoff)} retries (last status {last})")
+
+        for _ in range(len(self.backoff) + 2):
+            if not (self._direct and time.time() < self._direct_until):
+                first = self._resolve(rng)
+                if first is not None:
+                    data = first._body
+                    self.bytes_downloaded += len(data)
+                    self._note_size(first.headers.get("Content-Range", ""), len(data), first.status_code)
+                    return data
+            for wait in self.backoff:
+                try:
+                    r = self._send(self._direct, rng)
+                except self._requests.RequestException as e:
+                    self.log(f"  GET {name} [{rng}] -> network error {type(e).__name__}; retry in {wait}s")
+                    self._sleep(wait)
+                    continue
+                self.n_requests += 1
+                self.n_storage += 1
+                last = r.status_code
+                if r.status_code in (200, 206):
+                    data = r._body
+                    self.bytes_downloaded += len(data)
+                    self.log(f"  GET {name} [{rng}] -> {r.status_code} {len(data):,} B")
+                    self._note_size(r.headers.get("Content-Range", ""), len(data), r.status_code)
+                    if r.status_code == 200 and start > 0:
                         self.log("  warning: the server ignored the Range header — slicing in memory")
                         data = data[start:] if end is None else data[start:end + 1]
-                return data
-            if r.status_code == 429 or r.status_code >= 500:
-                self.n_rate_limited += 1
-                ra = r.headers.get("Retry-After")
-                try:
-                    wait = min(300, max(wait, int(ra))) if ra else wait
-                except ValueError:
-                    pass
-                hint = " — set a Hugging Face token (Data card) to raise the limit" if r.status_code == 429 else ""
-                self.log(f"  GET {name} [{rng}] -> {r.status_code} {'rate-limited' if r.status_code == 429 else 'server error'}{via}; waiting {wait}s{hint}")
-                self._sleep(wait)
-                continue
-            self.log(f"  GET {name} [{rng}] -> {r.status_code}{via}")
-            raise HttpError(r.status_code, self.url, r.text[:200])
-        raise HttpError(429, self.url, "still rate-limited after retries")
+                    return data
+                if r.status_code in (401, 403) and self._direct != self.url:
+                    self.log(f"  GET {name} [{rng}] -> {r.status_code} (signed link expired) — resolving again")
+                    self._direct = None
+                    break
+                if r.status_code == 429 or r.status_code >= 500:
+                    self._rate_limited(r, name, rng)
+                    self._sleep(self._wait_for(r, wait))
+                    continue
+                self.log(f"  GET {name} [{rng}] -> {r.status_code}")
+                raise HttpError(r.status_code, self._direct, (r.text or "")[:200])
+            else:
+                raise gave_up()
+        raise gave_up()
+
+    def _note_size(self, content_range: str, n: int, status: int):
+        if "/" in content_range:
+            try:
+                self._size = int(content_range.rsplit("/", 1)[1])
+            except ValueError:
+                pass
+        elif status == 200 and self._size is None:
+            self._size = n
 
     def _sleep(self, seconds: float):
         if not _sleep(seconds, self.should_stop):
@@ -184,10 +284,59 @@ class HttpRangeFile(io.RawIOBase):
     # ---- file protocol
     def _ensure_size(self):
         if self._size is None:
-            self._get_range(0, 0)
+            # one suffix-range request returns the last 64 KB (holds the parquet footer) and the total size
+            data = self._suffix(65536)
             if self._size is None:
-                raise HttpError(0, self.url, "server did not report a size")
+                self._get_range(0, 0)                     # servers without suffix ranges
+                if self._size is None:
+                    raise HttpError(0, self.url, "server did not report a size")
+            elif data:
+                self._buf, self._buf_start = data, self._size - len(data)
         return self._size
+
+    def _suffix(self, n: int) -> bytes | None:
+        """`Range: bytes=-n`; None when the server does not support suffix ranges."""
+        rng = f"bytes=-{n}"
+        name = self.url.rsplit("/", 1)[-1]
+        for wait in self.backoff:
+            target = self._direct if (self._direct and time.time() < self._direct_until) else None
+            try:
+                r = self._send(target or self.url, rng, None if target else self._auth)
+            except self._requests.RequestException as e:
+                self.log(f"  GET {name} [{rng}] -> network error {type(e).__name__}; retry in {wait}s")
+                self._sleep(wait)
+                continue
+            self.n_requests += 1
+            if target is None:
+                self.n_resolver += 1
+                if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+                    loc = urllib.parse.urljoin(self.url, r.headers["Location"])
+                    ttl = _signed_url_ttl(loc)
+                    self._direct, self._direct_until = loc, time.time() + ttl
+                    self.log(f"  resolve {name} -> {r.status_code} -> {urllib.parse.urlparse(loc).netloc} "
+                             f"(signed link valid {ttl//60} min; the remaining reads of this shard go straight to storage)")
+                    continue
+            else:
+                self.n_storage += 1
+            if r.status_code == 206:
+                data = r._body
+                self.bytes_downloaded += len(data)
+                self.log(f"  GET {name} [{rng}] -> 206 {len(data):,} B (file tail: size + parquet footer)")
+                self._note_size(r.headers.get("Content-Range", ""), len(data), 206)
+                return data
+            if r.status_code in (401, 403) and target is not None:
+                self._direct = None
+                continue
+            if r.status_code == 429 or r.status_code >= 500:
+                self._rate_limited(r, name, rng)
+                self._sleep(self._wait_for(r, wait))
+                continue
+            if r.status_code in (200, 416):
+                self.log(f"  GET {name} [{rng}] -> {r.status_code} (no suffix-range support)")
+                return None
+            self.log(f"  GET {name} [{rng}] -> {r.status_code}")
+            raise HttpError(r.status_code, self.url, (r.text or "")[:200])
+        return None
 
     def readable(self):
         return True
@@ -353,7 +502,8 @@ def shard_records(url: str, langs: set[str], log=print, token: str | None = None
                 out.append({"uuid": row["uuid"], "language": row["language"], "site": row["site"], "url": row["url"],
                             "html": html, "gold": gold})
         if isinstance(fh, HttpRangeFile):
-            log(f"  downloaded {fh.bytes_downloaded/1e6:.2f} MB in {fh.n_requests} request(s)"
+            log(f"  downloaded {fh.bytes_downloaded/1e6:.2f} MB in {fh.n_requests} request(s): "
+                f"{fh.n_resolver} to the rate-limited resolver, {fh.n_storage} straight to storage"
                 + (f" ({fh.n_rate_limited} rate-limited)" if fh.n_rate_limited else ""))
             nbytes = fh.bytes_downloaded
     return out, nbytes
@@ -445,8 +595,9 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
     state["skipped_shards"] = {}
     langs = list(langs)
     counts = label_counts(cache)
-    budget = max_mb * 1_000_000
+    step = max_mb * 1_000_000                      # bytes read per run ("step"); reruns continue, nothing is capped for good
     target = max(1, max_per_lang * len(langs))
+    run_bytes = 0
 
     def report(frac, label=""):
         if progress:
@@ -454,9 +605,10 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
 
     report(sum(min(counts[l], max_per_lang) for l in langs) / target, "pages")
     urls = shards or list_shards(repo, log=log, token=tok)
-    log(f"{len(urls)} shards listed; cached pages: {dict((l, counts[l]) for l in langs)}; budget {max_mb} MB")
+    log(f"{len(urls)} shards listed; cached pages: {dict((l, counts[l]) for l in langs)}; "
+        f"this step reads up to {max_mb} MB (click Download data again to continue, finished shards are skipped)")
     visited = stall = 0
-    last_err, identical, rate_streak = None, 0, 0
+    last_err, identical, rate_streak, step_done = None, 0, 0, False
     for i, url in enumerate(urls):
         if max_shards and visited >= max_shards:
             log(f"shard cap reached ({max_shards} visited this run) — rerun the download to continue")
@@ -469,8 +621,10 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
         if all(counts[l] >= max_per_lang for l in langs):
             log("all per-language caps reached")
             break
-        if state["traffic_bytes"] >= budget:
-            log(f"traffic budget reached ({state['traffic_bytes']/1e6:.0f} MB)")
+        if run_bytes >= step:
+            log(f"step complete: {run_bytes/1e6:.0f} MB read this run. Click Download data again to continue — "
+                f"finished shards are skipped, nothing is downloaded twice.")
+            step_done = True
             break
         wanted = {l for l in langs if counts[l] < max_per_lang}
         visited += 1
@@ -535,6 +689,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
                 break
             continue
         state["traffic_bytes"] += nbytes
+        run_bytes += nbytes
         new_rows = []
         identical, last_err, rate_streak = 0, None, 0          # the shard was read: any error streak ends
         state.get("failed_shards", {}).pop(url, None)
@@ -573,6 +728,8 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             log("stopped by user — everything cached so far is kept; click Download data again anytime")
             break
     result = _result(counts, langs, state, cache)
+    result["step_complete"] = step_done
+    result["more_shards"] = sum(1 for u in urls if u not in state["done_shards"] and u not in state.get("skipped_shards", {}))
     log(f"done: {result}")
     return result
 
@@ -580,7 +737,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
 def _result(counts: Counter, langs: list[str], state: dict, cache: Cache) -> dict:
     return {"pages": {l: counts[l] for l in langs}, "traffic_mb": round(state["traffic_bytes"] / 1e6, 1),
             "shards_done": len(state["done_shards"]), "failed_shards": len(state.get("failed_shards", {})),
-            "labels": str(cache.root / NS / "labels.jsonl")}
+            "labels": str(cache.root / NS / "labels.jsonl"), "step_complete": False}
 
 
 def verify(cache_dir="data/cache", log=print) -> dict:
