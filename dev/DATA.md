@@ -23,8 +23,15 @@ All sources are public. Nothing raw is committed to the repository (`data/` is g
 ## How the NewsXLM download works (and what the log shows)
 The loader never downloads the ~48 GB dataset. For every parquet shard it opens the file over HTTP with **range
 requests** (`training/newsxlm.py: HttpRangeFile`), reads the parquet footer (one request for the last 64 KB, which also
-reports the file size), scans the small `language` column of each row group, and fetches the `html`/`annotations`
-columns only for row groups that contain a wanted language.
+reports the file size), and uses the **language min/max statistics stored in the footer** to rule out row groups
+without any further request (the dataset is sorted by language, so most row groups are single-language). Only row
+groups that may contain a wanted language are read (`language` column first, then `html`/`annotations`). Shards are
+read by 4 threads in parallel; a shard without wanted languages costs 2 requests (resolve + footer).
+
+**The dataset is sorted in language blocks** (checked on 2026-12-31 by sampling rows): rows 0–100 Bulgarian,
+200–10,300 English, 10,400–13,200 Russian, Persian around 13,500, then Arabic, Spanish, French, Portuguese, … with
+many small blocks near the end. So the Persian/Japanese shards are *late* in the list: the loader reads all shards
+and never stops early on "empty" ones.
 
 **Why one "resolve" per shard.** Hugging Face meters its *resolver* links (anything with `/resolve/`) per IP address
 (anonymous) or per account (token), in 5-minute windows; storage (CDN) reads are not metered that way. So the first
@@ -35,9 +42,10 @@ storage. A shard costs **1 metered request** instead of 10–17. Every request i
 open [transport=https]: https://huggingface.co/datasets/ispras-crawlers/newsxlm/resolve/refs%2Fconvert%2Fparquet/default/train/0031.parquet
   resolve 0031.parquet -> 302 -> <storage host> (signed link valid 55 min; the remaining reads of this shard go straight to storage)
   GET 0031.parquet [bytes=-65536] -> 206 65,536 B (file tail: size + parquet footer)
+  shard: 176 rows in 6 row group(s); looking for ['en', 'fa', 'ja']
+  5/6 row group(s) ruled out by the footer statistics (no request needed)
+  row group 3/6: {'en': 12, 'ja': 3} wanted rows — reading html+annotations
   GET 0031.parquet [bytes=312345600-312410623] -> 206 65,024 B
-  shard: 176 rows in 4 row group(s); scanning language column for ['en', 'fa', 'ja']
-  row group 1/4: {'en': 12, 'ja': 3} wanted rows — reading html+annotations
   cache: writing .tmp-9f21c3ab.html.gz → newsxlm/en/<uuid>.html.gz (184,221 B raw)      # temp file, same folder
   cache: saved newsxlm/en/<uuid>.html.gz ← 31,204 B gz (sha256 1b2c3d4e5f, from https://huggingface.co/…/0031.parquet)
   downloaded 9.42 MB in 7 request(s): 1 to the rate-limited resolver, 6 straight to storage

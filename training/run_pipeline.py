@@ -32,17 +32,21 @@ def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_st
                                max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
                                delay=cfg["newsxlm"].get("delay", 1.0), log=log, should_stop=should_stop,
                                progress=progress, token=token)
-    if rss:
+    if rss and not (should_stop and should_stop()):
         from .feeds import crawl
 
         log("crawling RSS feeds for extra pages …")
-        crawl(langs=cfg["crawl"]["langs"], out_dir=cache, per_feed=cfg["crawl"]["per_feed"], delay=cfg["crawl"]["delay"])
+        crawl(langs=cfg["crawl"]["langs"], out_dir=cache, per_feed=cfg["crawl"]["per_feed"], delay=cfg["crawl"]["delay"],
+              log=log, should_stop=should_stop)
+    if rss and not (should_stop and should_stop()):
         log("labelling RSS pages …")
-        label_index(cache)
+        label_index(cache, log=log, progress=progress, should_stop=should_stop)
+    elif should_stop and should_stop():
+        log("stopped by user — RSS crawl skipped; click Download data again to continue")
     return res
 
 
-def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = True, should_stop=None) -> dict:
+def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = True, should_stop=None, progress=None) -> dict:
     sys_path = Path(__file__).resolve().parents[1]
     import sys
 
@@ -52,7 +56,7 @@ def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = 
 
     labels, raw = cfg["data"]["labels"], cfg["data"]["raw_dir"]
     log(f"building feature rows from {labels} …")
-    counts = build(labels, raw, cfg["data"]["features_dir"])
+    counts = build(labels, raw, cfg["data"]["features_dir"], progress=progress, log=log)
     if not counts.get("block"):
         raise RuntimeError("no labelled pages yet — run the download first")
     hosts = sorted({registrable(json.loads(l).get("host") or "") for lp in str(labels).split(",") if Path(lp).exists()
@@ -65,18 +69,18 @@ def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = 
     if hold:
         args += ["--exclude-groups", ",".join(hold)]
         log(f"holdout sites: {', '.join(hold)}")
-    log("training LightGBM heads …")
-    rc = train_main(args, should_stop=should_stop)
+    log("training LightGBM heads (progress is printed per head; a head can take a few minutes) …")
+    rc = train_main(args, should_stop=should_stop, progress=progress)
     if rc:
         raise RuntimeError("training failed (see log)")
     out = {"model": cfg["model_path"], "holdout": hold, "rows": counts}
     if evaluate_after and not (should_stop and should_stop()):
-        log("evaluating …")
+        log("evaluating the new model on the labelled pages …")
         sections = []
         if hold:
-            df = evaluate(labels, raw, cfg["model_path"], hosts=hold)
+            df = evaluate(labels, raw, cfg["model_path"], hosts=hold, progress=progress, log=log)
             sections.append("## Held-out sites (never seen in training): " + ", ".join(hold) + "\n\n" + to_markdown(df))
-        df_all = evaluate(labels, raw, cfg["model_path"])
+        df_all = evaluate(labels, raw, cfg["model_path"], progress=progress, log=log)
         sections.append("## All labelled pages\n\n" + to_markdown(df_all))
         md = "\n\n".join(sections)
         Path("benchmarks").mkdir(exist_ok=True)

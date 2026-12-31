@@ -472,35 +472,64 @@ def _classify(exc: Exception) -> tuple[str, int]:
     return "other", 10
 
 
+def _language_range(pf, rg: int, col: int | None) -> tuple[str, str] | None:
+    """(min, max) of the language column of a row group from the parquet footer statistics (no download)."""
+    if col is None:
+        return None
+    try:
+        st = pf.metadata.row_group(rg).column(col).statistics
+        if st is None or not getattr(st, "has_min_max", False) or st.min is None or st.max is None:
+            return None
+        dec = lambda v: v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)  # noqa: E731
+        return dec(st.min), dec(st.max)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def shard_records(url: str, langs: set[str], log=print, token: str | None = None, should_stop=None) -> tuple[list[dict], int]:
-    """Return (rows in `langs`, bytes transferred for this shard) for one parquet shard (URL or local path)."""
+    """Return (rows in `langs`, bytes transferred for this shard) for one parquet shard (URL or local path).
+
+    Row groups whose footer statistics (language min/max) cannot contain a wanted language are skipped without
+    a single request — the dataset is sorted by language, so most row groups are single-language.
+    """
     import pyarrow.parquet as pq
 
     out, nbytes = [], 0
     fh = _open(url, log=log, token=token, should_stop=should_stop)
     with fh:
         pf = pq.ParquetFile(fh)
-        log(f"  shard: {pf.metadata.num_rows} rows in {pf.metadata.num_row_groups} row group(s); "
-            f"scanning language column for {sorted(langs)}")
-        for rg in range(pf.metadata.num_row_groups):
-            lang_col = pf.read_row_group(rg, columns=["language"]).column("language").to_pylist()
-            hit = {l: lang_col.count(l) for l in langs if lang_col.count(l)}
-            if not hit:
-                log(f"  row group {rg+1}/{pf.metadata.num_row_groups}: no wanted languages — skipped")
+        nrg = pf.metadata.num_row_groups
+        rg0 = pf.metadata.row_group(0)
+        lang_col = next((j for j in range(rg0.num_columns) if rg0.column(j).path_in_schema == "language"), None)
+        log(f"  shard: {pf.metadata.num_rows} rows in {nrg} row group(s); looking for {sorted(langs)}")
+        skipped = 0
+        for rg in range(nrg):
+            rng_ = _language_range(pf, rg, lang_col)
+            if rng_ is not None and not any(rng_[0] <= l <= rng_[1] for l in langs):
+                skipped += 1
                 continue
-            log(f"  row group {rg+1}/{pf.metadata.num_row_groups}: {hit} wanted rows — reading html+annotations")
+            if rng_ is not None and rng_[0] == rng_[1]:          # single-language row group: exact, no request
+                hit = {rng_[0]: pf.metadata.row_group(rg).num_rows} if rng_[0] in langs else {}
+            else:
+                lang_col_vals = pf.read_row_group(rg, columns=["language"]).column("language").to_pylist()
+                hit = {l: lang_col_vals.count(l) for l in langs if lang_col_vals.count(l)}
+            if not hit:
+                log(f"  row group {rg+1}/{nrg}: no wanted languages — skipped")
+                continue
+            log(f"  row group {rg+1}/{nrg}: {hit} wanted rows — reading html+annotations")
             tbl = pf.read_row_group(rg, columns=COLUMNS)
             for row in tbl.to_pylist():
                 if row["language"] not in langs:
                     continue
                 html = row["html"] or ""
                 anns = row.get("annotations") or []
-                nbytes += len(html) + len(json.dumps(anns, default=str))
                 gold = gold_from_annotations(anns)
                 if not gold["text"] or len(html) < 500:
                     continue
                 out.append({"uuid": row["uuid"], "language": row["language"], "site": row["site"], "url": row["url"],
                             "html": html, "gold": gold})
+        if skipped:
+            log(f"  {skipped}/{nrg} row group(s) ruled out by the footer statistics (no request needed)")
         if isinstance(fh, HttpRangeFile):
             log(f"  downloaded {fh.bytes_downloaded/1e6:.2f} MB in {fh.n_requests} request(s): "
                 f"{fh.n_resolver} to the rate-limited resolver, {fh.n_storage} straight to storage"
@@ -578,14 +607,48 @@ def label_counts(cache: Cache) -> Counter:
     return c
 
 
+def _read_shard(url: str, wanted: set[str], log, tok, retries: int, should_stop) -> dict:
+    """Read one shard with retries (runs in a worker thread). Never raises for expected failures."""
+    name = url.rsplit("/", 1)[-1]
+    kind = detail = None
+    for attempt in range(max(1, retries)):
+        try:
+            recs, nbytes = shard_records(url, wanted, log=log, token=tok, should_stop=should_stop)
+            return {"recs": recs, "nbytes": nbytes}
+        except Exception as e:  # noqa: BLE001
+            kind, wait = _classify(e)
+            detail = f"{type(e).__name__}: {str(e)[:160]}"
+            if kind == "stopped":
+                return {"stopped": True, "kind": kind, "detail": detail}
+            if kind in ("auth", "forbidden"):
+                return {"fatal": kind, "kind": kind, "detail": detail}
+            if kind == "missing":
+                log(f"{name}: missing ({detail}) — this shard does not exist, skipping it")
+                return {"gone": True, "kind": kind, "detail": detail}
+            if attempt < retries - 1:
+                hint = " — a free Hugging Face token (Data card) raises the quota" if kind == "rate" else ""
+                log(f"{name}: {kind} error ({detail}) — retry {attempt+1}/{retries-1} in {wait:g}s{hint}")
+                if not _sleep(wait, should_stop):
+                    return {"stopped": True, "kind": "stopped", "detail": "stopped by user"}
+            else:
+                log(f"{name}: {kind} error ({detail}) — will retry this shard on the next run")
+    return {"recs": None, "nbytes": 0, "kind": kind, "detail": detail}
+
+
 def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), max_per_lang: int = 400,
              max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print, retries: int = 4,
-             progress=None, max_shards: int = 0, stall_limit: int = 40, should_stop=None, token: str | None = None) -> dict:
-    """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB."""
+             progress=None, max_shards: int = 0, stall_limit: int = 0, should_stop=None, token: str | None = None,
+             workers: int = 4) -> dict:
+    """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB per run.
+
+    Shards are read by `workers` threads (one metered request each); pages are stored in shard order.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
     cache = Cache(cache_dir, log=lambda m: log(f"  {m}"))
     tok = token or os.environ.get("HF_TOKEN") or None
     log(f"transport: {_transport()}  (MINIXTRACT_TRANSPORT=hf switches to the huggingface_hub client) · "
-        f"auth: {'HF token ' + tok[:5] + '…' + tok[-3:] if tok else 'anonymous (set a token to raise the rate limit)'}")
+        f"auth: {'HF token ' + tok[:5] + '…' + tok[-3:] if tok else 'anonymous (set a token to raise the limit)'}")
     state = _load_state(cache)
     # `missing_shards` is per-run information only (shards are never skipped permanently: a "missing" verdict
     # from an older version could have been a masked rate limit). Older state files may hold such verdicts.
@@ -598,75 +661,83 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
     step = max_mb * 1_000_000                      # bytes read per run ("step"); reruns continue, nothing is capped for good
     target = max(1, max_per_lang * len(langs))
     run_bytes = 0
+    workers = max(1, int(workers))
+
+    def pages_frac():
+        return sum(min(counts[l], max_per_lang) for l in langs) / target
 
     def report(frac, label=""):
         if progress:
             progress(min(0.99, frac), label)
 
-    report(sum(min(counts[l], max_per_lang) for l in langs) / target, "pages")
-    urls = shards or list_shards(repo, log=log, token=tok)
-    log(f"{len(urls)} shards listed; cached pages: {dict((l, counts[l]) for l in langs)}; "
-        f"this step reads up to {max_mb} MB (click Download data again to continue, finished shards are skipped)")
-    visited = stall = 0
+    report(pages_frac() * 0.3, "pages")
+    urls = shards or list_shards(repo, log=log, token=tok, should_stop=should_stop)
+    todo = [u for u in urls if u not in state["done_shards"]]
+    log(f"{len(urls)} shards listed ({len(state['done_shards'])} already finished, {len(todo)} to read); "
+        f"cached pages: {dict((l, counts[l]) for l in langs)}; this step reads up to {max_mb} MB "
+        f"(click Download data again to continue); {workers} shards in parallel")
+    visited = processed = 0
     last_err, identical, rate_streak, step_done = None, 0, 0, False
-    for i, url in enumerate(urls):
-        if max_shards and visited >= max_shards:
-            log(f"shard cap reached ({max_shards} visited this run) — rerun the download to continue")
-            break
-        if url in state["done_shards"]:
-            continue
-        if should_stop and should_stop():
-            log("stopped by user — everything cached so far is kept; click Download data again anytime")
-            break
-        if all(counts[l] >= max_per_lang for l in langs):
-            log("all per-language caps reached")
-            break
-        if run_bytes >= step:
-            log(f"step complete: {run_bytes/1e6:.0f} MB read this run. Click Download data again to continue — "
-                f"finished shards are skipped, nothing is downloaded twice.")
-            step_done = True
-            break
-        wanted = {l for l in langs if counts[l] < max_per_lang}
-        visited += 1
-        t0 = time.time()
+    last_outcome = {"label": "pages"}
+    queue: list = []
+    it = iter(enumerate(urls))
+    finished_input = False
+
+    def submit():
+        """Queue the next unfinished shard(s (main thread only)."""
+        nonlocal visited, finished_input, stopped
+        while not finished_input and len(queue) < workers:
+            if should_stop and should_stop():
+                log("stopped by user — everything cached so far is kept; click Download data again anytime")
+                stopped = finished_input = True
+                return
+            i, url = next(it, (None, None))
+            if url is None:
+                finished_input = True
+                return
+            if url in state["done_shards"]:
+                continue
+            if max_shards and visited >= max_shards:
+                log(f"shard cap reached ({max_shards} visited this run) — rerun the download to continue")
+                finished_input = True
+                return
+            if all(counts[l] >= max_per_lang for l in langs):
+                log("all per-language caps reached")
+                finished_input = True
+                return
+            if run_bytes >= step:
+                log(f"step complete: {run_bytes/1e6:.0f} MB read this run. Click Download data again to continue — "
+                    f"finished shards are skipped, nothing is downloaded twice.")
+                finished_input = True
+                step_done = True
+                return
+            wanted = {l for l in langs if counts[l] < max_per_lang}
+            visited += 1
+            queue.append((i, url, ex.submit(_read_shard, url, wanted, log, tok, retries, should_stop)))
+
+    def handle(i, url, res) -> str:
+        """Store one shard's pages; returns 'stop' | 'fatal' | '' (main thread only)."""
+        nonlocal processed, run_bytes, last_err, identical, rate_streak, step_done
         name = url.rsplit("/", 1)[-1]
-        recs, nbytes, gone, kind, detail = None, 0, False, None, None
-        for attempt in range(max(1, retries)):
-            try:
-                recs, nbytes = shard_records(url, wanted, log=log, token=tok, should_stop=should_stop)
-                break
-            except Exception as e:  # noqa: BLE001
-                kind, wait = _classify(e)
-                detail = f"{type(e).__name__}: {str(e)[:160]}"
-                if kind == "stopped":
-                    log("stopped by user — everything cached so far is kept; click Download data again anytime")
-                    return _result(counts, langs, state, cache)
-                if kind in ("auth", "forbidden"):
-                    # not per-shard: a bad token or a blocked network would fail the same way on every shard
-                    log(f"[{i+1}/{len(urls)}] {name}: {kind} ({detail}) — stopping. "
-                        + ("The saved Hugging Face token was rejected: fix or remove it in the Data card."
-                           if kind == "auth" else
-                           "Access was refused. If a token is saved in the Data card, check that it is valid; "
-                           "otherwise your network may block huggingface.co."))
-                    return _result(counts, langs, state, cache)
-                if kind == "missing":
-                    log(f"[{i+1}/{len(urls)}] {name}: missing ({detail}) — this shard does not exist, skipping it")
-                    gone = True
-                    break
-                if attempt < retries - 1:
-                    hint = " — a free Hugging Face token (Data card) raises the limit" if kind == "rate" else ""
-                    log(f"[{i+1}/{len(urls)}] {name}: {kind} error ({detail}) — retry {attempt+1}/{retries-1} in {wait:g}s{hint}")
-                    if not _sleep(wait, should_stop):
-                        log("stopped by user — everything cached so far is kept; click Download data again anytime")
-                        return _result(counts, langs, state, cache)
-                else:
-                    log(f"[{i+1}/{len(urls)}] {name}: {kind} error ({detail}) — will retry this shard on the next run")
-        if gone:
-            state["skipped_shards"][url] = f"{kind}: {detail}"
+        processed += 1
+        t1 = time.time()
+        if res.get("stopped"):
+            log("stopped by user — everything cached so far is kept; click Download data again anytime")
+            return "stop"
+        if res.get("fatal"):
+            kind, detail = res["kind"], res["detail"]
+            log(f"[{i+1}/{len(urls)}] {name}: {kind} ({detail}) — stopping. "
+                + ("The saved Hugging Face token was rejected: fix or remove it in the Data card." if kind == "auth"
+                   else "Access was refused. If a token is saved in the Data card, check that it is valid; "
+                        "otherwise your network may block huggingface.co."))
+            return "fatal"
+        if res.get("gone"):
+            state["skipped_shards"][url] = f"{res['kind']}: {res['detail']}"
             state.get("failed_shards", {}).pop(url, None)
             identical, last_err, rate_streak = 0, None, 0
             _save_state(cache, state)
-            continue
+            return ""
+        recs, kind, detail = res.get("recs"), res.get("kind"), res.get("detail")
         if recs is None:
             state.setdefault("failed_shards", {})[url] = f"{kind}: {detail}"
             _save_state(cache, state)
@@ -686,23 +757,14 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
                 log("Hugging Face keeps rate-limiting this connection (HTTP 429). Cached pages are kept. "
                     "Wait a few minutes and click Download data again, or paste a free access token "
                     "(https://huggingface.co/settings/tokens, read access) into the Data card — it raises the limit.")
-                break
-            continue
+                return "stop"
+            return ""
+        nbytes = res["nbytes"]
         state["traffic_bytes"] += nbytes
         run_bytes += nbytes
-        new_rows = []
         identical, last_err, rate_streak = 0, None, 0          # the shard was read: any error streak ends
         state.get("failed_shards", {}).pop(url, None)
-        if not recs:
-            stall += 1
-            log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: no wanted-language rows — skipped ({time.time()-t0:.1f}s)")
-            report(sum(min(counts[l], max_per_lang) for l in langs) / target, f"shard {i+1}/{len(urls)} · no target rows")
-            if stall >= stall_limit:
-                log(f"no wanted-language rows in the last {stall_limit} shards — stopping early; rerun the download later to keep going")
-                break
-            continue
-
-        stall = 0
+        new_rows = []
         for r in recs:
             l = r["language"]
             if counts[l] >= max_per_lang:
@@ -718,18 +780,50 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
         _append_labels(cache, new_rows)
         state["done_shards"][url] = {"rows": len(recs), "bytes": nbytes}
         _save_state(cache, state)
-        log(f"  state saved: shards done {len(state['done_shards'])}, traffic {state['traffic_bytes']/1e6:.1f} MB, "
-            f"pages on disk {dict((l, counts[l]) for l in langs)}")
-        log(f"[{i+1}/{len(urls)}] +{len(new_rows)} pages ({time.time()-t0:.1f}s, traffic {state['traffic_bytes']/1e6:.0f} MB) "
-            f"total={dict((l, counts[l]) for l in langs)}")
-        report(sum(min(counts[l], max_per_lang) for l in langs) / target, f"shard {i+1}/{len(urls)}")
-        time.sleep(delay)
-        if should_stop and should_stop():
-            log("stopped by user — everything cached so far is kept; click Download data again anytime")
-            break
+        if new_rows:
+            log(f"[{i+1}/{len(urls)}] +{len(new_rows)} pages ({nbytes/1e6:.1f} MB, traffic {state['traffic_bytes']/1e6:.0f} MB) "
+                f"total={dict((l, counts[l]) for l in langs)}")
+        else:
+            log(f"[{i+1}/{len(urls)}] {name}: no wanted-language rows — skipped")
+        last_outcome["label"] = f"shard {processed}/{len(todo)}" + (f" +{len(new_rows)} pages" if new_rows else " · no wanted rows")
+        return ""
+
+    stopped = fatal = False
+    try:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="shard") as ex:
+            while True:
+                submit()
+                if not queue:
+                    break
+                i, url, fut = queue.pop(0)
+                res = fut.result()
+                try:
+                    outcome = handle(i, url, res)
+                except RuntimeError:
+                    for _, _, f in queue:
+                        f.cancel()
+                    raise
+                outcome_frac = 0.7 * processed / max(1, len(todo)) + 0.3 * pages_frac()
+                report(outcome_frac, f"{last_outcome['label']} · pages {dict((l, counts[l]) for l in langs)}")
+                if outcome == "stop":
+                    stopped = True
+                elif outcome == "fatal":
+                    fatal = True
+                if stopped or fatal:
+                    for _, _, f in queue:
+                        f.cancel()
+                    break
+                if delay and outcome == "":
+                    _sleep(delay, should_stop)
+    finally:
+        pass
+    if stopped or fatal or step_done:
+        pass
     result = _result(counts, langs, state, cache)
-    result["step_complete"] = step_done
+    result["step_complete"] = step_done or (run_bytes >= step)
     result["more_shards"] = sum(1 for u in urls if u not in state["done_shards"] and u not in state.get("skipped_shards", {}))
+    if step_done:
+        result["step_complete"] = True
     log(f"done: {result}")
     return result
 

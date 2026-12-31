@@ -86,10 +86,11 @@ class JobManager:
         self._job: Job | None = None
 
     def running(self) -> bool:
-        return self._job is not None and self._job.state == "running"
+        """True while a job's thread is alive (a 'stopping' job is still working and must block new jobs)."""
+        return self._job is not None and self._job.state in ("running", "stopping")
 
     def cancel(self) -> bool:
-        if self.running():
+        if self._job is not None and self._job.state == "running":
             self._job.cancel()
             return True
         return False

@@ -150,8 +150,8 @@ def test_download_reports_progress_and_skips(tmp_path):
     res = newsxlm.download(langs=("en",), max_per_lang=5, cache_dir=str(cache_dir), shards=[str(s1), str(s2)],
                            delay=0, log=lambda m: None, progress=lambda f, l="": marks.append((round(f, 2), l)))
     assert res["pages"] == {"en": 2}
-    assert any("no target rows" in l for _, l in marks)      # the empty shard is logged, not silent
-    assert marks[-1][0] == 0.4                                # fraction = pages/target (the caller maps it into the job bar)
+    assert any("no wanted rows" in l for _, l in marks)      # the empty shard is reported in the progress label, not silent
+    assert marks[-1][0] == pytest.approx(0.7 * 2 / 2 + 0.3 * 0.4)   # 70% shards scanned + 30% pages/target
 
 
 def test_download_can_be_stopped(tmp_path):

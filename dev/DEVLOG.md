@@ -9,10 +9,15 @@ Newest entries at the bottom. Each entry: date, what was done, decisions, comman
 - Data: `data/cache/` (sha256 manifest; verify + refetch only broken pages; NewsXLM ≤ 400 pages/lang, ≤ 600 MB data)
 - NewsXLM download: `HttpRangeFile` resolves the signed storage link once per shard (1 metered request per shard),
   waits the exact `RateLimit` reset time on 429, never records "missing"; 600 MB is a *step* (click again to continue);
-  optional HF token in the Data card (`data/settings.json`)
+  optional HF token in the Data card (`data/settings.json`); **the dataset is sorted by language blocks**
+  (Persian ≈ rows 13,200–13,700 → shards ~75–78), so the loader reads every shard, skips row groups from the footer
+  statistics and reads 4 shards in parallel; it never stops early on empty shards
+- Jobs: a "stopping" job blocks new jobs (Train could start while the download thread was still crawling RSS);
+  Train/Test logs: feature-building progress, per-head start line, no LightGBM deprecation spam, table output
+  without `tabulate`; Test reports held-out sites (never trained on) separately from all pages
 - Model testing: **Test** button per trained model → evaluate job → results in the Model panel and Report
   (`data/evaluations/<id>.json`)
-- Web UI: `python -m minixtract.web` → Download data → Train → Test → extract (88 tests passing, ~14 s)
+- Web UI: `python -m minixtract.web` → Download data → Train → Test → extract (89 tests passing, ~14 s)
 - Not exercisable from the sandbox: a successful HF shard read (sandbox IP is rate-limited) — the range reader is
   verified against a local range server (incl. 429/401/416) and against GitHub raw (redirects + 206)
 
@@ -132,4 +137,29 @@ P1 core library → P2 multilingual → P3 data → P4 smoke training → P5 eva
 - 88 tests: resolver used once per shard, token sent to the resolver only, expired link re-resolved, `RateLimit`
   wait, shard over redirect == local, step budget resumes, evaluate job API; Playwright: Test → result row + Report.
 - Still not exercisable from the sandbox: a successful HF read (this IP is rate-limited at the CDN edge).
+
+## 2026-12-31 — Session 4: the real download log from the user's machine
+### What the user's log showed
+- The HTTP path works: `resolve -> 302 -> us.aws.cdn.hf.co`, `206` for every range, 1 metered + 7 storage requests
+  per shard, no 429. But after 71 shards: `pages {'en': 400, 'fa': 0, 'ja': 0}` and "no wanted-language rows in the
+  last 40 shards — stopping early". The 33 % was 400/1,200 pages.
+- Cause: NewsXLM is **sorted by language blocks** (sampled via datasets-server `/rows`: bg 0–100, en 200–10,300,
+  ru 10,400–13,200, fa ≈ 13,500, ar 13,700–15,700, es, fr, pt, …). The early stop ended at shard 70, just before the
+  Persian block. Removed the early stop (`stall_limit` default 0).
+- The Train log contained RSS crawl / "labelled N/134 pages" lines: `JobManager.running()` ignored "stopping", so
+  Train started while the download thread was still crawling, and the global stdout redirect mixed the outputs.
+- Training finished and saved the model; the job then crashed in `to_markdown` (`tabulate` missing) → the user
+  reasonably wondered whether the model was complete. It was; the crash was in the report step.
+### Changes
+- Downloader: row groups are ruled out from the parquet footer statistics (language min/max) without a request;
+  4 shards read in parallel (pages stored in shard order); progress = 70 % shards scanned + 30 % pages; no early stop.
+- Jobs: "stopping" blocks new jobs; RSS crawl and labelling honour Stop.
+- Training: progress lines while building features, "[head] training on N labelled rows (P positive) from S sites,
+  F features, K-fold by site …", LightGBM `eval_X/eval_y` when supported (no deprecation spam), `to_markdown`
+  fallback without `tabulate` (+ `tabulate` in the ml extras), holdout sites stored in the model (`excluded_groups`).
+- Test (evaluate job): scores the model on the held-out sites first ("never used to train this model"), then on all
+  pages, and labels both; the Model panel shows the held-out numbers when available.
+### Not verified here
+- A real HF read (sandbox IP is rate-limited). The footer-statistics path is unit-tested on a synthetic shard.
+- Where the Japanese rows are (sampling at step 100 was rate-limited after row 13,300); the full scan finds them.
 

@@ -32,7 +32,9 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
 - Data lives in `data/cache/` (git-ignored) and is verified by sha256; reruns never re-download intact files.
   The optional Hugging Face token lives in `data/settings.json` (set from the Data card).
 - NewsXLM download uses `HttpRangeFile`: one metered resolver request per shard, all other range reads straight to
-  storage; 429 waits the reported reset time; 600 MB per click is a step (click again to continue). See `dev/DATA.md`.
+  storage; 429 waits the reported reset time; 600 MB per click is a step (click again to continue); row groups are
+  skipped from footer statistics, 4 shards in parallel, no early stop (the dataset is sorted by language blocks —
+  Persian is around shard 75–78). See `dev/DATA.md`.
 - **Test** button per trained model runs the evaluation job; results live in `data/evaluations/<id>.json`.
 - Models: `minixtract/models/model.json.gz` (latest) + `model-YYYYMMDD-HHMMSS.json.gz` per run, selectable in the
   UI (`minixtract/web/models.py`; ids resolve only inside the models directory).
@@ -43,7 +45,7 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
 
 ## Quick commands
 ```bash
-python -m pytest -q                                    # 88 tests (~14 s; MINIXTRACT_RETRY_SCALE=0 makes retry sleeps instant)
+python -m pytest -q                                    # 89 tests (~14 s; MINIXTRACT_RETRY_SCALE=0 makes retry sleeps instant)
 python -m minixtract.web                               # UI on http://127.0.0.1:8765
 python -m minixtract.web --train                       # headless download + train + serve
 python -m training.newsxlm --verify                    # re-hash the cache, refetch broken pages

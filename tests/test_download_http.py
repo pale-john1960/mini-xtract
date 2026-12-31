@@ -330,7 +330,7 @@ def test_auth_error_stops_the_run_once(scale0, tmp_path):
                                shards=[str(p) for p in shards], delay=0, log=logs.append)
     finally:
         newsxlm.shard_records = real
-    assert len(calls) == 1 and res["pages"] == {"en": 0}          # one clear message, not one per shard
+    assert len(calls) <= 4 and res["pages"] == {"en": 0}          # in-flight shards only (4 read in parallel), then one clear stop
     assert any("token was rejected" in m for m in logs)
 
 
@@ -395,3 +395,32 @@ def test_shard_over_resolver_redirect(scale0, tmp_path):
         assert any("1 to the rate-limited resolver" in m for m in logs)
     finally:
         srv.close()
+
+
+def test_row_groups_are_skipped_from_footer_statistics(scale0, tmp_path, monkeypatch):
+    """A shard sorted by language: row groups whose min/max language excludes the wanted ones need no request."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    rows = [_page("de", i) for i in range(2)] + [_page("fa", i) for i in range(2)] + [_page("en", 1), _page("ja", 1)]
+    shard = tmp_path / "0000.parquet"
+    tbl = pa.table({"uuid": [r["uuid"] for r in rows], "language": [r["language"] for r in rows],
+                    "site": [r["site"] for r in rows], "url": [r["url"] for r in rows], "html": [r["html"] for r in rows],
+                    "annotations": [[{"xpath": a["xpath"], "text": a["text"], "labels": a["labels"]} for a in r["annotations"]]
+                                    for r in rows]})
+    pq.write_table(tbl, shard, row_group_size=2)                  # 3 row groups: de,de | fa,fa | en,ja
+
+    lang_reads = []
+    real = pq.ParquetFile.read_row_group
+
+    def spy(self, i, columns=None, **kw):
+        if columns == ["language"]:
+            lang_reads.append(i)
+        return real(self, i, columns=columns, **kw)
+
+    monkeypatch.setattr(pq.ParquetFile, "read_row_group", spy)
+    logs = []
+    recs, nbytes = newsxlm.shard_records(str(shard), {"fa", "ja"}, log=logs.append)
+    assert sorted(r["language"] for r in recs) == ["fa", "fa", "ja"]
+    assert lang_reads == [2]                                      # only the mixed en/ja group needs the language column
+    assert any("1/3 row group(s) ruled out by the footer statistics" in m for m in logs)

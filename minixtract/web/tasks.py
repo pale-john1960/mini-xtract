@@ -48,21 +48,38 @@ def make_task(kind: str, cache_dir: Path, jobs, params: dict | None = None):
             else:
                 job.set_progress(1.0, "data ready")
         elif kind == "evaluate":
+            from minixtract.model import load_model
             from training.evaluate import evaluate, to_markdown
 
             model_path, model_id = params["model"], params["id"]
             job.set_progress(0.02, f"testing {model_id}")
-            job.log(f"testing {model_id} on the labelled pages ({cfg['data']['labels']}) …")
+            labels, raw = cfg["data"]["labels"], cfg["data"]["raw_dir"]
+            m = load_model(model_path)
+            hold = [h for h in ((m.meta.get("excluded_groups") or []) if m else []) if h]
+            rows, sections, done = [], [], {"n": 0}
+
+            def prog(f, l=""):
+                job.set_progress(0.05 + 0.9 * min(1.0, (done["n"] + f) / (2 if hold else 1)), l or f"testing {model_id}")
+
             with jobs.redirect(job):
-                df = evaluate(cfg["data"]["labels"], cfg["data"]["raw_dir"], model_path, baselines=("heuristic",))
-                md = to_markdown(df)
-            rows = [ {k: (None if v != v else v) for k, v in r.items()} for r in df.to_dict("records")] if len(df) else []
+                if hold:
+                    job.log(f"testing {model_id} on the held-out sites (never used to train it): {', '.join(hold)}")
+                    df = evaluate(labels, raw, model_path, baselines=("heuristic",), hosts=hold, progress=prog, log=job.log)
+                    sections.append(f"## Held-out sites — never used to train this model ({len(hold)} sites)\n\n" + to_markdown(df))
+                    rows += [dict(r, scope="held-out") for r in df.to_dict("records")]
+                    done["n"] = 1
+                job.log(f"testing {model_id} on all labelled pages …")
+                df = evaluate(labels, raw, model_path, baselines=("heuristic",), progress=prog, log=job.log)
+                sections.append("## All labelled pages (includes pages the model was trained on)\n\n" + to_markdown(df))
+                rows += [dict(r, scope="all") for r in df.to_dict("records")]
+            md = "\n\n".join(sections)
             out_dir = Path(cache_dir).parent / "evaluations"
             out_dir.mkdir(parents=True, exist_ok=True)
             payload = {"id": model_id, "model": model_path, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                        "rows": rows, "markdown": md}
             (out_dir / f"{model_id}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-            job.log(md if md != "_no results_" else "no labelled pages with a body to test on — download data first")
+            job.log(md if "_no results_" not in md else "no labelled pages with a body to test on — download data first")
+            job.log("Note: the held-out numbers are the honest test; the 'all pages' numbers include training pages.")
             job.set_progress(1.0, f"{model_id} tested")
         elif kind == "train":
             try:
@@ -74,7 +91,8 @@ def make_task(kind: str, cache_dir: Path, jobs, params: dict | None = None):
 
             job.set_progress(0.05, "building features")
             with jobs.redirect(job):
-                out = do_train(cfg, log=job.log, holdout=0.34, should_stop=stopped)
+                out = do_train(cfg, log=job.log, holdout=0.34, should_stop=stopped,
+                               progress=lambda f, l="": job.set_progress(0.05 + 0.9 * min(1.0, f), l or "training"))
             if stopped():
                 job.finish(stopped=True)
                 return

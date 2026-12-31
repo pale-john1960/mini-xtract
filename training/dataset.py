@@ -140,7 +140,8 @@ def page_rows(html: str | bytes, url: str | None, labels: dict, page_id: str, gr
     return out
 
 
-def build(labels_path: str, raw_dir: str, out_dir: str, max_pages: int | None = None, min_body_tokens: int = 20) -> dict:
+def build(labels_path: str, raw_dir: str, out_dir: str, max_pages: int | None = None, min_body_tokens: int = 20,
+          progress=None, log=print) -> dict:
     """Read labels.jsonl (+ raw HTML) and write per-head parquet files. Returns row counts."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -152,9 +153,14 @@ def build(labels_path: str, raw_dir: str, out_dir: str, max_pages: int | None = 
             lines.extend(Path(lp).read_text(encoding="utf-8").split("\n"))
         else:
             print(f"label file not found (skipped): {lp}")
+    total_lines = sum(1 for l in lines if l.strip())
+    log(f"features: building rows from {total_lines:,} labelled pages (each page becomes block, container and metadata rows)")
     for n, line in enumerate(lines):
         if not line.strip():
             continue
+        if progress and n and n % 100 == 0:
+            progress(n / max(1, total_lines), f"features {n:,}/{total_lines:,} pages")
+            log(f"  features: {n:,}/{total_lines:,} pages · {counts['block']:,} block rows · {counts['container']:,} container rows")
         try:
             lab = json.loads(line)
         except json.JSONDecodeError:

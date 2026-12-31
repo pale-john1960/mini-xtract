@@ -110,7 +110,8 @@ def run_model(html: str, url, lang, model) -> dict:
 
 
 def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en", "fa", "ja"), baselines=("heuristic", "trafilatura", "readability"),
-             limit_per_lang: int | None = None, min_body_tokens: int = 20, hosts=None, by_host: bool = False) -> pd.DataFrame:
+             limit_per_lang: int | None = None, min_body_tokens: int = 20, hosts=None, by_host: bool = False,
+             progress=None, log=print) -> pd.DataFrame:
     """Evaluate extractors on labelled pages. `hosts` restricts to a set of registrable domains (holdout)."""
     from .dataset import registrable
 
@@ -146,8 +147,13 @@ def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en"
     for lang in langs:
         for name, fn in runners.items():
             rows = []
-            for lab in pages.get(lang, []):
+            if pages.get(lang):
+                log(f"  scoring {name} on {len(pages.get(lang, []))} {lang} pages …")
+            for n_done, lab in enumerate(pages.get(lang, []), 1):
                 from .feeds import read_page
+
+                if progress and n_done % 25 == 0:
+                    progress(n_done / max(1, len(pages.get(lang, []))), f"testing {name} · {lang} {n_done}/{len(pages.get(lang, []))}")
 
                 html = read_page(raw_dir, lab["file"])
                 try:
@@ -171,7 +177,18 @@ def evaluate(labels_path: str, raw_dir: str, model_path: str | None, langs=("en"
 
 
 def to_markdown(df: pd.DataFrame) -> str:
-    return df.to_markdown(index=False) if len(df) else "_no results_"
+    """Markdown table; falls back to a plain formatter when the optional `tabulate` package is missing."""
+    if not len(df):
+        return "_no results_"
+    try:
+        return df.to_markdown(index=False)
+    except (ImportError, ModuleNotFoundError):
+        pass
+    cols = list(df.columns)
+    cell = lambda v: "" if v is None or (isinstance(v, float) and v != v) else (f"{v:g}" if isinstance(v, float) else str(v))  # noqa: E731
+    lines = ["| " + " | ".join(cols) + " |", "|" + "|".join("---" for _ in cols) + "|"]
+    lines += ["| " + " | ".join(cell(v) for v in row) + " |" for row in df.itertuples(index=False)]
+    return "\n".join(lines)
 
 
 def main(argv=None):

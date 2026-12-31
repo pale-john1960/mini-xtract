@@ -155,6 +155,7 @@ def test_evaluate_job_scores_the_chosen_model(base_url, tmp_path, monkeypatch):
     by_id = {m["id"]: m for m in st["models"]}
     ev = by_id["model-20261230-090000"]["evaluation"]
     assert ev and ev["created"] and {r_["extractor"] for r_ in ev["rows"]} == {"heuristic", "model"}
+    assert all(r_["scope"] in ("all", "held-out") for r_ in ev["rows"])      # the report says which pages were trained on
     assert st["evaluation"]["id"] == "model-20261230-090000" and "body_mean_f1" in st["evaluation"]["markdown"]
     assert (tmp / "data" / "evaluations" / "model-20261230-090000.json").exists()
     assert by_id["model"]["evaluation"] is None                   # only the tested copy has a result

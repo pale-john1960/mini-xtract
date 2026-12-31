@@ -505,13 +505,18 @@ footer a:hover{color:var(--text)}
     const others = list.filter((mm) => mm.kind === "trained" && !mm.latest);
     const latest = list.find((mm) => mm.latest) || null;          // registry entry of model.json.gz (has its test result)
     const evOf = (mm) => { const r = ((mm.evaluation || {}).rows || []).find((x) => x.extractor === "model"); return r || null; };
-    const evRows = (mm) => ((mm.evaluation || {}).rows || []).filter((x) => x.extractor === "model");
+    const evRows = (mm) => {
+      const all = ((mm.evaluation || {}).rows || []).filter((x) => x.extractor === "model");
+      const held = all.filter((x) => x.scope === "held-out");
+      return held.length ? held : all;                              // the held-out numbers are the honest test
+    };
     const evText = (mm) => {
       const rs = evRows(mm);
       if (!rs.length) return "not tested yet";
+      const scope = rs.some((x) => x.scope === "held-out") ? "on held-out sites (never trained on)" : "on all pages (includes training pages)";
       const avg = (k) => { const v = rs.map((r) => r[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
       const f = (x, d = 0) => x == null ? "—" : x.toFixed(d);
-      return `tested: ${rs.reduce((a, r) => a + (r.pages || 0), 0)} pages · body F1 ${f(avg("body_mean_f1"), 2)} · `
+      return `tested ${scope}: ${rs.reduce((a, r) => a + (r.pages || 0), 0)} pages · body F1 ${f(avg("body_mean_f1"), 2)} · `
         + `title ${f(avg("title_acc"))}% · author ${f(avg("author_acc"))}% · date ${f(avg("date_acc"))}%`;
     };
     $("#modelStats").innerHTML = `

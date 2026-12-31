@@ -33,12 +33,16 @@ def _fit_one(Xtr, ytr, wtr, Xva, yva, wva, params, n_estimators, early_stopping,
     p.update({"objective": "binary", "seed": seed, "n_estimators": n_estimators, "verbose": -1})
     model = lgb.LGBMClassifier(**p)
     callbacks = []
-    eval_set = None
-    if Xva is not None and len(np.unique(yva)) > 1:
-        eval_set = [(Xva, yva)]
-        callbacks = [lgb.early_stopping(early_stopping, verbose=False)]
-    model.fit(Xtr, ytr, sample_weight=wtr, eval_set=eval_set, eval_sample_weight=[wva] if eval_set else None,
-              callbacks=callbacks)
+    callbacks = [lgb.early_stopping(early_stopping, verbose=False)] if (Xva is not None and len(np.unique(yva)) > 1) else []
+    fit_kw = {}
+    if callbacks:
+        import inspect
+
+        if "eval_X" in inspect.signature(model.fit).parameters:       # LightGBM >= 4.6 API (no deprecation warnings)
+            fit_kw = {"eval_X": [Xva], "eval_y": [yva], "eval_sample_weight": [wva]}
+        else:
+            fit_kw = {"eval_set": [(Xva, yva)], "eval_sample_weight": [wva]}
+    model.fit(Xtr, ytr, sample_weight=wtr, callbacks=callbacks, **fit_kw)
     best = getattr(model, "best_iteration_", 0) or n_estimators
     return model, best
 
@@ -99,7 +103,7 @@ def train_head(df: pd.DataFrame, head: str, cfg: dict, seed: int = 42) -> tuple[
     return head_obj, metrics
 
 
-def main(argv=None, should_stop=None):
+def main(argv=None, should_stop=None, progress=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
     ap.add_argument("--data", default=None, help="features dir (overrides config)")
@@ -117,6 +121,9 @@ def main(argv=None, should_stop=None):
     rng = np.random.default_rng(heads_cfg["seed"])
     trained, report = {}, {}
     holdout_groups = set()
+    if args.exclude_groups:
+        holdout_groups = {g.strip() for g in args.exclude_groups.split(",") if g.strip()}
+        print(f"held-out sites (never used for training, used by Test): {len(holdout_groups)} sites")
     for head in heads:
         if should_stop and should_stop():
             print("stopped by user — saving the heads trained so far")
@@ -131,10 +138,21 @@ def main(argv=None, should_stop=None):
         if args.holdout and head == "page":
             pass
         t0 = time.time()
+        if progress:
+            progress((len(report)) / max(1, len(heads)), f"training head {head}")
+
+        labelled = df["label"] >= 0 if "label" in df.columns else np.ones(len(df), dtype=bool)
+        n_pos = int((df.loc[labelled, "label"] == 1).sum()) if "label" in df.columns else 0
+        print(f"[{head}] training on {int(labelled.sum()):,} labelled rows ({n_pos:,} positive) from "
+              f"{df.loc[labelled, 'group'].nunique():,} sites, "
+              f"{len(feature_columns(df))} features, {heads_cfg['n_folds']}-fold split by site, "
+              f"up to {heads_cfg['n_estimators']} trees per fold …")
         h, m = train_head(df, head, heads_cfg, seed=heads_cfg["seed"])
         m["seconds"] = round(time.time() - t0, 1)
         report[head] = m
         trained[head] = h
+        if progress:
+            progress(len(report) / max(1, len(heads)), f"trained head {head}")
         print(f"[{head}] rows={m['n_rows']} pos={m['n_pos']} auc={m.get('oof_auc', 0):.3f} f1={m.get('oof_f1', 0):.3f} "
               f"trees={m['n_trees']} export_diff={m['export_max_abs_diff']:.2e} {m['seconds']}s")
         print("    top:", ", ".join(m["top_features"][:8]))
@@ -147,6 +165,8 @@ def main(argv=None, should_stop=None):
             "metrics": {h: {k: round(float(m[k]), 4) for k in ("oof_auc", "oof_f1") if m.get(k) is not None}
                         for h, m in report.items()},
             "rows": {h: int(m["n_rows"]) for h, m in report.items()}}
+    if holdout_groups:
+        meta["excluded_groups"] = sorted(holdout_groups)      # the held-out sites: never used for training
     save_model(out_path, trained, config, meta)
     _write_card(out_path, report, meta)
     size = Path(out_path).stat().st_size
