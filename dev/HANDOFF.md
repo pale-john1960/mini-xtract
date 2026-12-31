@@ -26,18 +26,23 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
   pyarrow, duckdb, paramiko, huggingface_hub. Node 24 available (used to run the reference as a baseline).
 - Hugging Face file downloads may be rate-limited (HTTP 429) from the sandbox IP; use resumable downloads with backoff.
 
-## Current state (2026-12-30)
+## Current state (2026-12-31)
 - Everything for the user flow exists: `pip install -e ".[ml,data,baselines]"` → `python -m minixtract.web` →
   **Download data** → **Train model** → extract in the UI (or `python -m minixtract.web --train`).
 - Data lives in `data/cache/` (git-ignored) and is verified by sha256; reruns never re-download intact files.
-- **Not exercised from the sandbox:** the real Hugging Face download (HTTP 429 from the sandbox IP). The loader is
-  unit-tested against a synthetic parquet shard with the real schema. If it fails on a user machine, start with
-  `python -m training.newsxlm --verify` and read `data/jobs/*.log`.
+  The optional Hugging Face token lives in `data/settings.json` (set from the Data card).
+- NewsXLM download uses `HttpRangeFile` (own range reader, explicit HTTP statuses). Rate limits (429) are waited
+  out and retried, never recorded as "missing". See `dev/DATA.md` → "How the NewsXLM download works".
+- Models: `minixtract/models/model.json.gz` (latest) + `model-YYYYMMDD-HHMMSS.json.gz` per run, selectable in the
+  UI (`minixtract/web/models.py`; ids resolve only inside the models directory).
+- **Not exercisable from the sandbox:** a successful HF shard read (the sandbox IP is rate-limited). The reader is
+  covered by `tests/test_download_http.py` (local range server) and was sanity-checked against GitHub raw. If the
+  download fails on a user machine, read the console: every request is logged with its status.
 - See the top of `DEVLOG.md` ("Current state") — keep that section authoritative.
 
 ## Quick commands
 ```bash
-python -m pytest -q                                    # 61 tests
+python -m pytest -q                                    # 84 tests (~12 s; MINIXTRACT_RETRY_SCALE=0 makes retry sleeps instant)
 python -m minixtract.web                               # UI on http://127.0.0.1:8765
 python -m minixtract.web --train                       # headless download + train + serve
 python -m training.newsxlm --verify                    # re-hash the cache, refetch broken pages

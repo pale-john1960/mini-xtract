@@ -3,12 +3,15 @@
 Newest entries at the bottom. Each entry: date, what was done, decisions, commands that worked, next steps.
 
 ## Current state (keep authoritative)
-- Phase: **P0–P3 + P5 + P6 done; P4 smoke done, full training pending (user-run)** — see PLAN.md §5
-- Models: heuristic default; `minixtract/models/smoke.json.gz` (91 KB, 104 RSS pages) — not a quality model
-- Data: `data/raw` (112 RSS pages, not committed); NewsXLM loader ready but untested here (HF 429)
-- Web UI: `python -m minixtract.web` → Download data → Train → extract (61 tests passing)
-- Data cache: `data/cache/` (sha256 manifest; verify + refetch only broken pages; NewsXLM ≤ 400 pages/lang, ≤ 600 MB)
-- Next: run Download + Train on the user's machine (HF downloads were blocked from the sandbox IP)
+- Phase: **P0–P3 + P5 + P6 + P7 done; P4 smoke done, full training pending (user-run)** — see PLAN.md §5
+- Models: heuristic default until trained; `minixtract/models/smoke.json.gz` (demo). Each training run writes
+  `model.json.gz` (latest) + `model-YYYYMMDD-HHMMSS.json.gz`; the UI's Model menu lists them all (`web/models.py`)
+- Data: `data/cache/` (sha256 manifest; verify + refetch only broken pages; NewsXLM ≤ 400 pages/lang, ≤ 600 MB data)
+- NewsXLM download: own HTTP range reader (`HttpRangeFile`) with explicit status codes; 429 → wait/retry, never
+  "missing"; optional HF token in the Data card (`data/settings.json`)
+- Web UI: `python -m minixtract.web` → Download data → Train → extract (84 tests passing, ~12 s)
+- Not exercisable from the sandbox: a successful HF shard read (sandbox IP is rate-limited) — the range reader is
+  verified against a local range server (incl. 429/401/416) and against GitHub raw (redirects + 206)
 
 ---
 
@@ -64,3 +67,40 @@ P1 core library → P2 multilingual → P3 data → P4 smoke training → P5 eva
   screenshots in dark/light/mobile with no JS errors. The real HF download still could not be exercised here.
 - Gotchas: a backgrounded `&` server dies when the tool call ends (use run_in_background); markdown table
   separator rows can start with `|:`; `splitlines()` vs `split("\n")` for JSONL.
+
+## 2026-12-31 — Session 2: download root cause, model selection, HF token
+### Root cause of "download still not working"
+- Reproduced the user's `0031.parquet: missing (FileNotFoundError: <url>) — skipping` against the live endpoint:
+  Hugging Face answers **HTTP 429** (anonymous rate limit per IP). `fsspec` 2026.3.0 wraps that error as
+  `FileNotFoundError` (its own error path raises `AttributeError: 'NoneType' object has no attribute 'copy'`), and
+  `_classify` trusted the exception name → the shard was recorded as permanently missing.
+- Also found while testing the replacement: `requests` sends `Accept-Encoding: gzip`; a server may then answer a
+  range request with `Content-Encoding: gzip`, so the bytes received are **not** the file bytes at those offsets
+  (1-byte probe → 0 bytes). Range requests must use `Accept-Encoding: identity`.
+### Fixes (`training/newsxlm.py`)
+- `HttpRangeFile(io.RawIOBase)`: seekable file over HTTP range requests; one log line per request with the real
+  status (`GET 0031.parquet [bytes=0-0] -> 206 1 B via <host> (1 redirect)`), 429/5xx retried with backoff
+  (10→90 s, honours `Retry-After`), `HttpError(status)` for everything else, stop-aware sleeps, bytes counter.
+- `_classify`: a real status anywhere in the exception chain (`__cause__` **and** `__context__`) decides; only 404 is
+  "missing"; 401/403 stop the run once (bad token / blocked network is not per-shard); 499 = stopped by user.
+- Download loop: rate-limited shards are retried, never skipped; after two consecutive rate-limited shards the run
+  stops with an actionable message; the fail-fast ("same error repeats") applies only to unclassified errors and
+  streaks reset on any successful read; `failed_shards` entries are removed when a shard later succeeds; old
+  `missing_shards` verdicts are dropped from `state.json` and those shards are read again.
+- `MINIXTRACT_RETRY_SCALE` is now actually honoured (tests: 0) — the suite went from 65–85 s to ~12 s.
+### Features
+- Hugging Face token field in the Data card → `data/settings.json` (0600, masked in the UI, never logged in full).
+- Model registry (`minixtract/web/models.py`): every `minixtract/models/*.json.gz` is selectable by id; trainer
+  keeps a timestamped copy per run; `/api/status.models` lists them with created/size/body F1; `/api/extract`
+  `model` accepts an id (validated, resolves only inside the models dir); timestamped copies can be deleted.
+- UI: Model menu built from the registry, "Saved to" path now actually shown (it was overwritten before),
+  budget wording fixed ("600 MB = total dataset data used for training").
+### Verification
+- 84 tests: range reader vs a local range server (exact bytes, 429-then-206, 401, 416), shard over HTTP == local,
+  masked-429 chain → "rate", persistent 429 → no permanent skip, stop during a rate-limit wait, registry/settings
+  guard rails; Playwright: selector lists models, Persian example runs through a chosen copy, no JS errors.
+- Real training run in the sandbox (47 RSS pages) produced `model.json.gz` + versioned copy + metrics in meta.
+### Gotchas
+- `Path("x.json.gz").stem` is `x.json` — derive model ids and card names from the filename instead.
+- Background server for UI checks: `python -m minixtract.web --port N --no-browser` (no `--quiet` flag).
+

@@ -97,7 +97,9 @@ as in the reference), with NewsXLM xpaths giving exact node alignment where avai
 - [x] RSS crawler (en/fa/ja) + index pages as negatives; silver labels (metadata, JSON-LD articleBody, consensus body)
 - [x] feature datasets (block / container / title / author / date / page), GroupKFold by registrable domain
 - [x] `training/newsxlm.py`: parquet column projection + language row-group filter, resumable, → labels converter
-- [!] HF file downloads were HTTP 429 from the sandbox IP → **run the NewsXLM download on your machine** (see dev/DATA.md)
+- [x] downloader hardened for HF rate limits (own HTTP range reader, explicit statuses, 429 = wait/retry, token field) —
+      a *successful* HF shard read still cannot be exercised from the sandbox IP (429); verified against a local range server
+- [!] **run the NewsXLM download on your machine** (see dev/DATA.md)
 - [ ] wire WebMainBench (en/ja) as an independent evaluation set
 - [ ] optional: html-boilerplate-labeled block labels; CC-NEWS distant labels
 
@@ -130,6 +132,16 @@ Goal: `pip install` → `python -m minixtract.web` → **Download data** → **T
 - [x] CLI: `python -m minixtract.web` (serve + open browser), `--download`, `--train`, `--setup`
 - [x] tests: cache verify/refetch with a synthetic parquet shard; API smoke tests; UI screenshot check
 - [x] docs: README quick start, ARCHITECTURE (UI), DEVLOG, HANDOFF
+
+### P8 — Download reliability + model selection  ✅
+- [x] `HttpRangeFile` (training/newsxlm.py): range reads with one logged status line per request, identity encoding,
+      backoff on 429/5xx, `HttpError(status)`; classification by real status (cause + context chain)
+- [x] never a permanent skip: 404 per run only; 401/403 stop once; two rate-limited shards → actionable stop;
+      `failed_shards` cleared on success; old `missing_shards` ignored
+- [x] Hugging Face token field (Data card) → `data/settings.json` (0600), masked in UI/logs; `HF_TOKEN` fallback
+- [x] model registry: timestamped copy per training run, `/api/status.models`, `model` id in `/api/extract`
+      (validated; resolves inside `minixtract/models/` only), UI Model menu with created/size/body F1, delete copies
+- [x] tests: `tests/test_download_http.py` (local range server), `tests/test_web_models.py`; 84 tests, ~12 s
 
 ### Next steps (recommended order)
 1. Run the NewsXLM download + full training on a machine with HF access; check `MODEL_CARD.md` OOF metrics.

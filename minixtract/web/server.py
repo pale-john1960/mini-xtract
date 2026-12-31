@@ -5,8 +5,11 @@
     python -m minixtract.web --download     # run the data download job, then serve
     python -m minixtract.web --train        # download + train, then serve
 
-API (JSON): GET /api/status · POST /api/extract · POST /api/job/{download,train,verify} · GET /api/job ·
-GET /api/examples/<lang> · GET /api/results · GET /api/modelcard
+API (JSON): GET /api/status · POST /api/extract · POST /api/job/{download,train,verify} · POST /api/job/cancel ·
+GET /api/job · GET /api/examples/<lang> · GET /api/results · POST /api/settings · POST /api/model/delete
+
+The `model` field of /api/extract selects a model from `minixtract/models/` by id (file stem), "auto"
+(latest trained, else heuristic) or "heuristic". Ids never resolve outside the models directory.
 """
 from __future__ import annotations
 
@@ -24,6 +27,8 @@ from pathlib import Path
 
 from .. import __version__
 from ..model import DEFAULT_MODEL_PATH, load_model
+from . import models as model_registry
+from . import settings as user_settings
 from .jobs import JobManager
 
 ROOT = Path(__file__).resolve().parent
@@ -128,8 +133,10 @@ def status(cache_dir: Path, jobs: JobManager) -> dict:
     return {
         "version": __version__,
         "model": model_info(),
+        "models": model_registry.list_models(),
         "data": data_info(cache_dir),
-        "extras": {k: _importable(k) for k in ("lightgbm", "pandas", "pyarrow", "fsspec", "trafilatura", "readability")},
+        "settings": user_settings.public_view(cache_dir),
+        "extras": {k: _importable(k) for k in ("lightgbm", "pandas", "pyarrow", "requests", "trafilatura", "readability")},
         "job": jobs.status(),
         "model_card": card.read_text(encoding="utf-8") if card.exists() else None,
         "results": results.read_text(encoding="utf-8") if results.exists() else None,
@@ -154,14 +161,7 @@ def extract_request(body: dict, cache_dir: Path) -> dict:
     else:
         raise ValueError("provide html, html_b64 or url")
     choice = body.get("model") or "auto"
-    model = None if choice == "auto" else False
-    model_label = "auto"
-    if choice == "smoke":
-        model = str(SMOKE_MODEL) if SMOKE_MODEL.exists() else False
-        model_label = "smoke" if SMOKE_MODEL.exists() else "heuristic"
-    elif choice == "trained":
-        model = str(DEFAULT_MODEL_PATH) if DEFAULT_MODEL_PATH.exists() else False
-        model_label = "trained" if DEFAULT_MODEL_PATH.exists() else "heuristic"
+    model, model_label = model_registry.resolve(choice)      # ValueError for unknown ids / path tricks
     from ..extract import extract
 
     result = extract(html, url=final_url, model=model, lang=body.get("lang") or None,
@@ -171,6 +171,7 @@ def extract_request(body: dict, cache_dir: Path) -> dict:
     result["fetchedUrl"] = final_url if fetched else None
     result["elapsedMs"] = int((time.time() - t0) * 1000)
     result["modelRequested"] = model_label
+    result["modelFile"] = model if isinstance(model, str) else None
     return result
 
 
@@ -246,6 +247,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/job/cancel":
                 ok = self.jobs.cancel()
                 self._json({"cancelled": ok} if ok else {"error": "no running job"}, 200 if ok else 409)
+            elif path == "/api/settings":
+                self._json(user_settings.update(self.cache_dir, self._body()))
+            elif path == "/api/model/delete":
+                self._json(model_registry.delete((self._body() or {}).get("id")))
             elif path in ("/api/job/download", "/api/job/train", "/api/job/verify"):
                 kind = path.rsplit("/", 1)[-1]
                 from .tasks import make_task

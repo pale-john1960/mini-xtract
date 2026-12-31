@@ -204,6 +204,11 @@ select.input{appearance:none;background-image:linear-gradient(45deg,transparent 
 .stat span{color:var(--muted)}.stat b{font-variant-numeric:tabular-nums;font-weight:600}
 .stat .ok{color:var(--emerald)}.stat .warn{color:var(--amber)}.stat .no{color:var(--rose)}
 .lab-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.token-row{display:flex;gap:8px;margin-top:12px;align-items:center}
+.token-row .input{flex:1;min-width:0;font-family:var(--mono);font-size:12.5px}
+.stat .btn{padding:3px 9px;font-size:11.5px}
+.model-list{margin-top:10px}
+.model-list .stat:last-child{border-bottom:0}
 .hint{margin-top:10px;padding:9px 11px;border-radius:10px;background:color-mix(in srgb,var(--amber) 10%,transparent);border:1px solid color-mix(in srgb,var(--amber) 30%,transparent);font-size:12.5px;color:var(--muted)}
 .hint code{color:var(--text)}
 .console{border-top:1px solid var(--border);background:var(--bg2)}
@@ -306,7 +311,7 @@ footer a:hover{color:var(--text)}
             <select class="input" id="lang"><option value="">Detect automatically</option><option value="en">English</option><option value="fa">فارسی</option><option value="ja">日本語</option></select>
           </label>
           <label>Model
-            <select class="input" id="model"><option value="auto">Auto · best available</option><option value="trained">Trained model</option><option value="smoke">Smoke model</option><option value="heuristic">Heuristic only</option></select>
+            <select class="input" id="model"><option value="auto">Auto · best available</option><option value="heuristic">Heuristic only</option></select>
           </label>
           <label class="check"><input type="checkbox" id="md" checked> Markdown</label>
         </div>
@@ -369,8 +374,13 @@ footer a:hover{color:var(--text)}
           <button class="btn primary small" id="dlBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16"/></svg>Download data</button>
           <button class="btn small" id="verifyBtn">Verify cache</button>
         </div>
-        <div class="hint" id="dataHint">400 pages per language; 600 MB is a transfer cap (bandwidth), not the training-set size — the cached training data itself is a few dozen MB. Nothing is downloaded twice: every file is verified and skipped on reruns.</div>
-        <div class="hint" style="display:none;border-color:color-mix(in srgb,var(--cyan) 35%,transparent)" id="rateHint">Hugging Face rate-limited the download — it retries automatically and resumes where it stopped. To raise the limit, create a free token at huggingface.co/settings/tokens and set <code>HF_TOKEN</code> before starting the server.</div>
+        <div class="hint" id="dataHint">Up to 400 pages per language. The 600 MB budget is the total amount of dataset data used for training — what is read from the NewsXLM shards; the compressed pages kept on disk are smaller. Nothing is downloaded twice: every file is verified and skipped on reruns.</div>
+        <div class="token-row">
+          <input class="input" id="hfToken" type="password" autocomplete="off" spellcheck="false" placeholder="hf_…  Hugging Face token (optional — raises the download rate limit)">
+          <button class="btn small" id="tokenBtn">Save token</button>
+        </div>
+        <div class="hint" id="tokenHint" style="display:none"></div>
+        <div class="hint" style="display:none;border-color:color-mix(in srgb,var(--cyan) 35%,transparent)" id="rateHint">Hugging Face rate-limited this download — it waits and retries automatically and resumes where it stopped. A free access token (<a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">huggingface.co/settings/tokens</a>, read access) saved above raises the limit.</div>
       </div>
       <div class="lab-col">
         <h3><span class="num">2</span>Model</h3>
@@ -464,15 +474,23 @@ footer a:hover{color:var(--text)}
     // steps
     $("#stData").className = "dot " + (total ? "ok" : "warn"); $("#stDataTxt").textContent = total ? `${total} pages` : "download";
     $("#stTrain").className = "dot " + (kind === "trained" ? "ok" : "warn"); $("#stTrainTxt").textContent = kind === "trained" ? "trained" : "train model";
-    $("#modelStats").innerHTML += `<div class="stat"><span>Saved to</span><b style="font-family:var(--mono);font-size:12px">${m.file ? esc(m.file) : "—"}</b></div>`;
     if (m.kind === "smoke" && kind !== "trained" && !smokeToastShown) {
       smokeToastShown = true;
       toast("Only the smoke model is installed — download data and train for real accuracy.");
     }
-    // model select
-    const sel = $("#model");
-    sel.querySelector('[value="trained"]').disabled = m.kind !== "trained";
-    sel.querySelector('[value="smoke"]').disabled = !m.path || m.kind === "heuristic";
+    // model select: every installed model (file stem = id), newest trained first
+    const sel = $("#model"), prevSel = sel.value || "auto";
+    const fmtWhen = (iso) => { const d = new Date(iso); if (isNaN(d)) return iso; const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };   // local time
+    const f1of = (mm) => mm.metrics && mm.metrics.body && mm.metrics.body.oof_f1 != null ? ` · body F1 ${Number(mm.metrics.body.oof_f1).toFixed(2)}` : "";
+    const list = status.models || [];
+    const opts = [`<option value="auto">Auto · ${m.kind === "trained" ? "latest trained model" : m.kind === "smoke" ? "smoke model (demo)" : "heuristic (no model yet)"}</option>`,
+                  `<option value="heuristic">Heuristic only (no model)</option>`];
+    for (const mm of list) {
+      const label = mm.id === "model" ? "Trained · latest" : (mm.id === "smoke" ? "smoke · bundled demo" : mm.id);
+      opts.push(`<option value="${esc(mm.id)}">${esc(label)}${mm.created ? " · " + esc(fmtWhen(mm.created)) : ""} · ${fmtBytes(mm.bytes || 0)}${esc(f1of(mm))}</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    sel.value = [...sel.options].some((o) => o.value === prevSel) ? prevSel : "auto";
     // data stats
     const nx = pages.en || 0, nf = pages.fa || 0, nj = pages.ja || 0;
     $("#dataStats").innerHTML = `
@@ -483,19 +501,25 @@ footer a:hover{color:var(--text)}
       <div class="stat"><span>Transferred / budget</span><b>${(d.newsxlm.traffic_mb || 0)} MB / 600 MB</b></div>
       <div class="stat"><span>Cache on disk</span><b>${fmtBytes(d.bytes || 0)}</b></div>`;
     const heads = Object.entries(m.heads || {});
+    const others = list.filter((mm) => mm.kind === "trained" && !mm.latest);
     $("#modelStats").innerHTML = `
-      <div class="stat"><span>Active model</span><b class="${kind === "trained" ? "ok" : kind === "smoke" ? "warn" : ""}">${kind}</b></div>
-      <div class="stat"><span>Created</span><b>${m.created ? esc(m.created.slice(0, 16).replace("T", " ")) : "—"}</b></div>
+      <div class="stat"><span>Active model (Auto)</span><b class="${kind === "trained" ? "ok" : kind === "smoke" ? "warn" : ""}">${kind}</b></div>
+      <div class="stat"><span>Saved to</span><b class="mono-x" style="font-size:12px">${m.file ? esc(m.file) : "—"}</b></div>
+      <div class="stat"><span>Created</span><b>${m.created ? esc(fmtWhen(m.created)) : "—"}</b></div>
       <div class="stat"><span>Size</span><b>${m.bytes ? fmtBytes(m.bytes) : "—"}</b></div>
-      ${heads.map(([h, v]) => `<div class="stat"><span>head · ${h}</span><b>${v.trees} trees · ${v.features} feats</b></div>`).join("")}`;
+      ${heads.map(([h, v]) => `<div class="stat"><span>head · ${h}</span><b>${v.trees} trees · ${v.features} feats</b></div>`).join("")}
+      ${others.length ? `<div class="model-list"><div class="sub" style="margin-top:10px">Earlier training runs — pick one in the Model menu above</div>${
+        others.map((mm) => `<div class="stat"><span>${esc(mm.id)} · ${fmtBytes(mm.bytes || 0)}${esc(f1of(mm))}</span><button class="btn small danger" data-del="${esc(mm.id)}" title="Delete this copy">delete</button></div>`).join("")}</div>` : ""}`;
     $("#mlHint").style.display = status.extras.lightgbm ? "none" : "";
     // report: model card + results
     const rep = [];
     if (status.model_card) rep.push(status.model_card);
     if (status.results) rep.push(status.results.replace(/^# .*$/m, "").trim());
     $("#report").innerHTML = rep.length ? md(rep.join("\n\n")) : '<span style="color:var(--dim)">No report yet — train a model to see per-field accuracy.</span>';
-    const trainedSel = sel.value;
-    if (trainedSel === "trained" && m.kind !== "trained") sel.value = "auto";
+    // Hugging Face token (settings live in data/settings.json; the token itself is never sent to the page)
+    const st = status.settings || {};
+    $("#tokenHint").style.display = st.hf_token_set ? "" : "none";
+    $("#tokenHint").textContent = st.hf_token_set ? `Token saved (${st.hf_token_masked}, from ${st.hf_token_source === "settings" ? "this form" : "the HF_TOKEN environment variable"}) — used only for the NewsXLM download.` : "";
   }
   async function refreshStatus() { try { status = await api("/api/status"); renderStatus(); } catch (e) { toast("status: " + e.message, false); } }
 
@@ -656,13 +680,24 @@ footer a:hover{color:var(--text)}
   $("#dlBtn").onclick = () => startJob("download");
   $("#trainBtn").onclick = () => startJob("train");
   $("#verifyBtn").onclick = () => startJob("verify");
+  $("#tokenBtn").onclick = async () => {
+    const v = $("#hfToken").value.trim();
+    try { await api("/api/settings", {hf_token: v}); $("#hfToken").value = ""; toast(v ? "token saved — it will be used for the next download" : "token removed"); refreshStatus(); }
+    catch (e) { toast(e.message, false); }
+  };
+  $("#modelStats").addEventListener("click", async (e) => {
+    const id = e.target && e.target.dataset ? e.target.dataset.del : null;
+    if (!id) return;
+    if (!confirm(`Delete the model copy ${id}? The latest model and the smoke model stay.`)) return;
+    try { await api("/api/model/delete", {id}); toast("deleted " + id); refreshStatus(); } catch (err) { toast(err.message, false); }
+  });
   const colorize = (l) => { const s = esc(l); if (/Traceback|Error|failed/.test(l)) return `<span class="e">${s}</span>`; if (/done|saved|ok=/.test(l)) return `<span class="g">${s}</span>`; if (/^\[/.test(l)) return `<span class="k">${s}</span>`; if (/budget|caps|holdout/.test(l)) return `<span class="w">${s}</span>`; return s; };
   async function pollJob() {
     clearTimeout(timer);
     try {
       const {job} = await api("/api/job"); status.job = job;
       if (job) {
-        $("#rateHint").style.display = (job.lines || []).some((l) => /rate error|429|Too Many Requests/i.test(l)) ? "" : "none";
+        $("#rateHint").style.display = (job.lines || []).some((l) => /rate error|rate-limited|429|Too Many Requests/i.test(l)) ? "" : "none";
         $("#conDot").className = "dot " + (job.state === "running" ? "run" : job.state === "failed" ? "err" : job.state === "stopping" ? "warn" : "ok");
         $("#conLabel").textContent = `${job.kind} · ${job.state}${job.label ? " · " + job.label : ""} · ${job.elapsed}s`;
         $("#stopBtn").style.display = job.state === "running" ? "" : "none";

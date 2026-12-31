@@ -107,6 +107,7 @@ def main(argv=None, should_stop=None):
     ap.add_argument("--holdout", type=float, default=0.0, help="fraction of site groups held out for evaluation")
     ap.add_argument("--heads", default=None, help="comma list of heads to train (default: config)")
     ap.add_argument("--exclude-groups", default=None, help="comma list of site groups (registrable domains) to leave out")
+    ap.add_argument("--no-versions", action="store_true", help="do not keep a timestamped copy of this run")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     data_dir = args.data or cfg["data"]["features_dir"]
@@ -142,12 +143,27 @@ def main(argv=None, should_stop=None):
         return 1
     config = {"body_threshold": 0.5, "hmm_p_stay1": 0.97, "hmm_p_stay0": 0.95, "author_threshold": 0.5}
     meta = {"version": "0.1.0", "created": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-            "langs": ["en", "fa", "ja"], "trainer": "training/train.py", "data_dir": str(data_dir)}
+            "langs": ["en", "fa", "ja"], "trainer": "training/train.py", "data_dir": str(data_dir),
+            "metrics": {h: {k: round(float(m[k]), 4) for k in ("oof_auc", "oof_f1") if m.get(k) is not None}
+                        for h, m in report.items()},
+            "rows": {h: int(m["n_rows"]) for h, m in report.items()}}
     save_model(out_path, trained, config, meta)
     _write_card(out_path, report, meta)
     size = Path(out_path).stat().st_size
     print(f"saved {out_path} ({size/1024:.1f} KB)")
+    if not args.no_versions and cfg.get("keep_versions", True) and Path(out_path).resolve() == _default_model_path():
+        stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S")   # UTC, matches meta["created"]
+        version = Path(out_path).with_name(f"model-{stamp}.json.gz")
+        save_model(version, trained, config, meta)
+        _write_card(version, report, meta)
+        print(f"versioned copy: {version} (select it in the UI under Model)")
     return 0
+
+
+def _default_model_path() -> Path:
+    from minixtract.model import DEFAULT_MODEL_PATH
+
+    return DEFAULT_MODEL_PATH.resolve()
 
 
 def _write_card(model_path, report, meta):
@@ -161,7 +177,14 @@ def _write_card(model_path, report, meta):
     for h, m in report.items():
         lines.append(f"- **{h}**: " + ", ".join(f"`{f}`" for f in m["top_features"][:10]))
     mp = Path(model_path)
-    card = mp.with_name("MODEL_CARD.md" if mp.stem.endswith("model") else mp.stem.upper().replace("-", "_") + "_MODEL_CARD.md")
+    stem = mp.name[:-len(".json.gz")] if mp.name.endswith(".json.gz") else mp.stem   # Path.stem keeps ".json"
+    if stem == "model":
+        name = "MODEL_CARD.md"
+    elif stem == "smoke":
+        name = "SMOKE_MODEL_CARD.md"
+    else:
+        name = stem + ".card.md"                      # timestamped / custom copies keep their card next to them
+    card = mp.with_name(name)
     card.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
