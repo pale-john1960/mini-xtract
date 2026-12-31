@@ -15,7 +15,7 @@ from .evaluate import evaluate, to_markdown
 from .silver import label_index
 
 
-def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_stop=None) -> dict:
+def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_stop=None, token: str | None = None) -> dict:
     sys_path = Path(__file__).resolve().parents[1]
     import sys
 
@@ -29,8 +29,9 @@ def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_st
         log("verifying cached NewsXLM pages …")
         newsxlm.verify(cache, log=log)
         res = newsxlm.download(langs=tuple(cfg["crawl"]["langs"]), max_per_lang=cfg["newsxlm"]["max_per_lang"],
-                           max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
-                           delay=cfg["newsxlm"].get("delay", 1.0), log=log)
+                               max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
+                               delay=cfg["newsxlm"].get("delay", 1.0), log=log, should_stop=should_stop,
+                               progress=progress, token=token)
     if rss:
         from .feeds import crawl
 

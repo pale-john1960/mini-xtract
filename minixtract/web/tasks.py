@@ -20,7 +20,10 @@ def make_task(kind: str, cache_dir: Path, jobs):
         sys.path.insert(0, str(root))
 
     def run(job):
+        from . import settings as user_settings
+
         stopped = job.stop.is_set
+        token = user_settings.hf_token(cache_dir)       # data/settings.json, else HF_TOKEN
         cfg = _cfg()
         cfg["data"]["raw_dir"] = str(cache_dir)
         cfg["data"]["labels"] = f"{cache_dir}/rss/labels.jsonl,{cache_dir}/newsxlm/labels.jsonl"
@@ -32,7 +35,7 @@ def make_task(kind: str, cache_dir: Path, jobs):
             job.set_progress(0.01, "starting download")
             with jobs.redirect(job):
                 do_download(cfg, log=job.log, progress=lambda f, l="": job.set_progress(f, l or "downloading"),
-                            should_stop=stopped)
+                            should_stop=stopped, token=token)
             if stopped():
                 job.finish(stopped=True)
                 return

@@ -199,13 +199,20 @@ def test_open_transports(monkeypatch, tmp_path):
 
     from training import newsxlm
 
+    monkeypatch.delenv("HF_TOKEN", raising=False)
     # local path -> builtin open
     p = tmp_path / "x.parquet"
     pq.write_table(pa.table({"a": [1]}), p)
     with newsxlm._open(str(p), log=lambda m: None) as fh:
         fh.seek(0)
 
-    # https (default) -> shared https fs, URL passed unchanged
+    # https (default) -> our own range reader, URL passed unchanged
+    url = "https://huggingface.co/datasets/a/b/resolve/refs%2Fconvert%2Fparquet/default/train/0000.parquet"
+    fh = newsxlm._open(url, log=lambda m: None)
+    assert isinstance(fh, newsxlm.HttpRangeFile) and fh.url == url
+    fh.close()
+
+    # hf transport -> rewritten hf:// path
     calls = {}
 
     class FakeFS:
@@ -213,12 +220,6 @@ def test_open_transports(monkeypatch, tmp_path):
             calls["path"] = path
             return io.BytesIO(b"x")
 
-    monkeypatch.setattr(newsxlm, "_HTTPS_FS", FakeFS())
-    url = "https://huggingface.co/datasets/a/b/resolve/refs%2Fconvert%2Fparquet/default/train/0000.parquet"
-    newsxlm._open(url, log=lambda m: None).read()
-    assert calls["path"] == url  # no hf:// rewriting on the default transport
-
-    # hf transport -> rewritten path
     monkeypatch.setattr(newsxlm, "_HF_FS", FakeFS())
     monkeypatch.setenv("MINIXTRACT_TRANSPORT", "hf")
     newsxlm._open(url, log=lambda m: None).read()

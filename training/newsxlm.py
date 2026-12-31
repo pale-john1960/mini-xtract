@@ -17,10 +17,13 @@ CLI:  python -m training.newsxlm [--langs en,fa,ja] [--max-per-lang 400] [--max-
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import time
+import urllib.error
+import urllib.parse
 from collections import Counter
 from pathlib import Path
 
@@ -33,12 +36,52 @@ COLUMNS = ["uuid", "language", "site", "url", "html", "annotations"]
 NS = "newsxlm"
 
 
-def list_shards(repo: str) -> list[str]:
+def _retry_scale() -> float:
+    """Multiplier for every retry/backoff sleep (tests set MINIXTRACT_RETRY_SCALE=0)."""
+    try:
+        return max(0.0, float(os.environ.get("MINIXTRACT_RETRY_SCALE", "1")))
+    except ValueError:
+        return 1.0
+
+
+def _sleep(seconds: float, should_stop=None) -> bool:
+    """Sleep in 0.5 s ticks, honouring the retry scale; returns False if a stop was requested."""
+    ticks = int(seconds * 2 * _retry_scale()) if seconds else 0
+    for _ in range(ticks):
+        if should_stop and should_stop():
+            return False
+        time.sleep(0.5)
+    return not (should_stop and should_stop())
+
+
+def list_shards(repo: str, log=print, token: str | None = None, should_stop=None) -> list[str]:
+    """Parquet shard URLs from the HF datasets-server (retries rate limits and network hiccups)."""
     import urllib.request
 
-    with urllib.request.urlopen(PARQUET_API.format(repo=repo), timeout=60) as r:
-        data = json.load(r)
-    return [f["url"] for f in data.get("parquet_files", [])]
+    hdr = {"User-Agent": HttpRangeFile.UA}
+    if token:
+        hdr["Authorization"] = f"Bearer {token}"
+    wait = 10
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(PARQUET_API.format(repo=repo), headers=hdr)
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = json.load(r)
+            return [f["url"] for f in data.get("parquet_files", [])]
+        except urllib.error.HTTPError as e:
+            kind, wait = _classify(e)
+            log(f"shard list: HTTP {e.code} ({kind})")
+            if kind in ("missing", "auth", "forbidden", "stopped") or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            wait = 10
+            log(f"shard list: network error {type(e).__name__}")
+            if attempt == 2:
+                raise
+        log(f"shard list: retry {attempt+1}/2 in {wait:g}s")
+        if not _sleep(wait, should_stop):
+            return []
+    return []
 
 
 def _hf_path(url: str) -> str | None:
@@ -51,92 +94,242 @@ def _hf_path(url: str) -> str | None:
     return f"hf://datasets/{m.group(1)}@{unquote(m.group(2))}/{unquote(m.group(3))}"
 
 
-_HTTPS_FS = None
+class HttpError(Exception):
+    """An HTTP error with a real status code (never masked as 'file not found')."""
+
+    def __init__(self, status: int, url: str, body: str = ""):
+        super().__init__(f"HTTP {status} from {url}" + (f" :: {body[:160]}" if body else ""))
+        self.status = status
+        self.url = url
+
+
+class HttpRangeFile(io.RawIOBase):
+    """Seekable read-only file over HTTP range requests with one log line per request.
+
+    Replaces fsspec's HTTP filesystem, whose error handling masks rate limits as FileNotFoundError.
+    429/5xx responses are retried with backoff (honouring Retry-After); anything else raises HttpError(status).
+    """
+
+    UA = "minixtract/0.1 (+https://github.com/pale-john1960/mini-xtract)"
+
+    def __init__(self, url: str, log=print, token: str | None = None, timeout: int = 60, min_block: int = 1 << 20,
+                 max_block: int = 16 << 20, backoff=(10, 20, 40, 60, 90), should_stop=None):
+        super().__init__()
+        import requests
+
+        self._requests = requests
+        self.url, self.log, self.timeout, self.min_block, self.max_block = url, log, timeout, min_block, max_block
+        self.backoff, self.should_stop = tuple(backoff), should_stop
+        self._pos, self._size, self._buf, self._buf_start = 0, None, b"", 0
+        self.bytes_downloaded, self.n_requests, self.n_rate_limited = 0, 0, 0
+        self._session = requests.Session()
+        self._session.headers["User-Agent"] = self.UA
+        # Ranges must be raw file bytes: with gzip encoding a server may return decoded/other bytes for the
+        # same offsets (seen on GitHub raw: 1-byte probe -> 0 bytes), which would corrupt the parquet reads.
+        self._session.headers["Accept-Encoding"] = "identity"
+        if token:
+            self._session.headers["Authorization"] = f"Bearer {token}"
+
+    # ---- http
+    def _get_range(self, start: int, end: int | None) -> bytes:
+        rng = f"bytes={start}-" if end is None else f"bytes={start}-{end}"
+        name = self.url.rsplit("/", 1)[-1]
+        for wait in self.backoff:
+            try:
+                r = self._session.get(self.url, headers={"Range": rng}, timeout=self.timeout, allow_redirects=True,
+                                       stream=True)
+            except self._requests.RequestException as e:
+                self.log(f"  GET {name} [{rng}] -> network error {type(e).__name__}; retry in {wait}s")
+                self._sleep(wait)
+                continue
+            self.n_requests += 1
+            n = int(r.headers.get("Content-Length") or 0)
+            hops = len(r.history)
+            via = f" via {urllib.parse.urlparse(r.url).netloc} ({hops} redirect)" if hops else ""
+            if r.status_code in (200, 206):
+                data = r.content
+                self.bytes_downloaded += len(data)
+                self.log(f"  GET {name} [{rng}] -> {r.status_code} {len(data):,} B{via}")
+                cr = r.headers.get("Content-Range", "")
+                if "/" in cr:
+                    try:
+                        self._size = int(cr.rsplit("/", 1)[1])
+                    except ValueError:
+                        pass
+                elif r.status_code == 200:
+                    self._size = len(data)
+                    if start > 0:
+                        self.log("  warning: the server ignored the Range header — slicing in memory")
+                        data = data[start:] if end is None else data[start:end + 1]
+                return data
+            if r.status_code == 429 or r.status_code >= 500:
+                self.n_rate_limited += 1
+                ra = r.headers.get("Retry-After")
+                try:
+                    wait = min(300, max(wait, int(ra))) if ra else wait
+                except ValueError:
+                    pass
+                hint = " — set a Hugging Face token (Data card) to raise the limit" if r.status_code == 429 else ""
+                self.log(f"  GET {name} [{rng}] -> {r.status_code} {'rate-limited' if r.status_code == 429 else 'server error'}{via}; waiting {wait}s{hint}")
+                self._sleep(wait)
+                continue
+            self.log(f"  GET {name} [{rng}] -> {r.status_code}{via}")
+            raise HttpError(r.status_code, self.url, r.text[:200])
+        raise HttpError(429, self.url, "still rate-limited after retries")
+
+    def _sleep(self, seconds: float):
+        if not _sleep(seconds, self.should_stop):
+            raise HttpError(499, self.url, "stopped by user")
+
+    # ---- file protocol
+    def _ensure_size(self):
+        if self._size is None:
+            self._get_range(0, 0)
+            if self._size is None:
+                raise HttpError(0, self.url, "server did not report a size")
+        return self._size
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self._pos
+
+    def seek(self, offset, whence=0):
+        if whence == 0:
+            self._pos = offset
+        elif whence == 1:
+            self._pos += offset
+        elif whence == 2:
+            self._pos = self._ensure_size() + offset
+        else:
+            raise ValueError("bad whence")
+        return self._pos
+
+    def read(self, n: int = -1) -> bytes:
+        size = self._ensure_size()
+        if n is None or n < 0:
+            n = size - self._pos
+        if n <= 0 or self._pos >= size:
+            return b""
+        end = min(size, self._pos + n)
+        chunks = []
+        while self._pos < end:
+            if not (self._buf_start <= self._pos < self._buf_start + len(self._buf)):
+                want = min(max(end - self._pos, self.min_block), self.max_block)
+                self._buf = self._get_range(self._pos, min(size, self._pos + want) - 1)
+                self._buf_start = self._pos
+                if not self._buf:
+                    break
+            a = self._pos - self._buf_start
+            take = min(end - self._pos, len(self._buf) - a)
+            chunks.append(self._buf[a:a + take])
+            self._pos += take
+        return b"".join(chunks)
+
+    def readinto(self, b):
+        data = self.read(len(b))
+        b[: len(data)] = data
+        return len(data)
+
+    def close(self):
+        try:
+            self._session.close()
+        finally:
+            super().close()
+
+
 _HF_FS = None
 
 
 def _transport() -> str:
-    """'https' (default — plain range reads on the resolve endpoint, the path that works everywhere)
-    or 'hf' (huggingface_hub's HfFileSystem client; set MINIXTRACT_TRANSPORT=hf to try it)."""
+    """'https' (default: our own range reader with explicit status codes) or 'hf' (huggingface_hub client)."""
     return os.environ.get("MINIXTRACT_TRANSPORT", "https").strip().lower()
 
 
-def _https_fs():
-    global _HTTPS_FS
-    if _HTTPS_FS is None:
-        import fsspec
-
-        tok = os.environ.get("HF_TOKEN")
-        headers = {"Authorization": f"Bearer {tok}"} if tok else None
-        _HTTPS_FS = fsspec.filesystem("https", headers=headers)
-    return _HTTPS_FS
-
-
-def _hf_fs():
+def _hf_fs(token: str | None = None):
     global _HF_FS
-    if _HF_FS is None:
+    tok = token or os.environ.get("HF_TOKEN") or None
+    if _HF_FS is None or getattr(_HF_FS, "_minixtract_token", None) != tok:
         from huggingface_hub import HfFileSystem
 
-        _HF_FS = HfFileSystem(token=os.environ.get("HF_TOKEN") or None)
+        _HF_FS = HfFileSystem(token=tok)
+        _HF_FS._minixtract_token = tok
     return _HF_FS
 
 
-def _open(url: str, log=print):
-    """Random-access handle for a parquet shard. Local paths go straight to open()."""
+def _open(url: str, log=print, token: str | None = None, should_stop=None):
+    """Random-access handle for a parquet shard (local path or https URL)."""
     if not url.startswith(("http://", "https://")):
         log(f"open (local file): {url}")
         return open(url, "rb")
     if _transport() == "hf":
-        try:
-            hf = _hf_path(url)
-            log(f"open [transport=hf]: {hf or url}")
-            return _hf_fs().open(hf or url, "rb", block_size=8 * 2**20)
-        except ImportError:
-            log("MINIXTRACT_TRANSPORT=hf but huggingface_hub is not installed — falling back to https")
+        hf = _hf_path(url)
+        log(f"open [transport=hf]: {hf or url}")
+        return _hf_fs(token).open(hf or url, "rb")
     log(f"open [transport=https]: {url}")
-    return _https_fs().open(url, "rb", block_size=8 * 2**20)
+    return HttpRangeFile(url, log=log, token=token or os.environ.get("HF_TOKEN") or None, should_stop=should_stop)
 
 
 def _status_of(exc: BaseException) -> int | None:
     """Dig an HTTP status out of an exception chain (aiohttp uses .status, requests .status_code, ...)."""
-    cur, seen = exc, set()
-    while cur is not None and id(cur) not in seen:
+    stack, seen = [exc], set()
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen or not isinstance(cur, BaseException):
+            continue
         seen.add(id(cur))
         for attr in ("status", "status_code", "code"):
             v = getattr(cur, attr, None)
             if isinstance(v, int) and 100 <= v < 600:
                 return v
-        cur = getattr(cur, "__cause__", None)
+        stack += [getattr(cur, "__cause__", None), getattr(cur, "__context__", None)]
     m = re.search(r"\b([45]\d\d)\b", str(exc))
     return int(m.group(1)) if m else None
 
 
 def _classify(exc: Exception) -> tuple[str, int]:
-    """(kind, seconds to wait): rate | missing | auth | forbidden | server | network | other."""
+    """(kind, seconds to wait): rate | missing | auth | forbidden | stopped | server | network | other.
+
+    A real HTTP status (from HttpError or anywhere in the exception chain) always wins, so a rate limit can
+    never be mistaken for a missing file — the bug that made the downloader skip shards permanently.
+    """
     text = f"{type(exc).__name__}: {exc}".lower()
-    st = _status_of(exc)
-    name = type(exc).__name__.lower()
-    if st == 429 or "429" in text or "too many requests" in text or "rate limit" in text:
+    st = exc.status if isinstance(exc, HttpError) else _status_of(exc)
+    if st is not None:
+        if st == 429:
+            return "rate", 30
+        if st == 404:
+            return "missing", 0
+        if st == 401:
+            return "auth", 0
+        if st == 403:
+            return "forbidden", 0
+        if st == 499:
+            return "stopped", 0
+        if 500 <= st < 600:
+            return "server", 20
+        return "other", 10
+    if "too many requests" in text or "rate limit" in text:
         return "rate", 30
-    if st == 404 or "entrynotfound" in name or "filenotfounderror" in name:
-        return "missing", 0
-    if st == 401:
-        return "auth", 0
-    if st == 403:
-        return "forbidden", 0
-    if st is not None and 500 <= st < 600:
-        return "server", 20
-    if st is None and any(w in text for w in ("timed out", "timeout", "connection", "incomplete read", "reset by peer")):
+    if isinstance(exc, (ConnectionError, TimeoutError)) or any(
+            w in text for w in ("timed out", "timeout", "connection", "incomplete read", "reset by peer")):
         return "network", 15
+    if "filenotfounderror" in type(exc).__name__.lower() and "http" not in text:
+        return "missing", 0          # a genuinely missing local file
     return "other", 10
 
 
-def shard_records(url: str, langs: set[str], log=print) -> tuple[list[dict], int]:
-    """Return (rows in `langs`, bytes of html+annotations read) for one parquet shard (URL or local path)."""
+def shard_records(url: str, langs: set[str], log=print, token: str | None = None, should_stop=None) -> tuple[list[dict], int]:
+    """Return (rows in `langs`, bytes transferred for this shard) for one parquet shard (URL or local path)."""
     import pyarrow.parquet as pq
 
     out, nbytes = [], 0
-    with _open(url, log=log) as fh:
+    fh = _open(url, log=log, token=token, should_stop=should_stop)
+    with fh:
         pf = pq.ParquetFile(fh)
         log(f"  shard: {pf.metadata.num_rows} rows in {pf.metadata.num_row_groups} row group(s); "
             f"scanning language column for {sorted(langs)}")
@@ -159,6 +352,10 @@ def shard_records(url: str, langs: set[str], log=print) -> tuple[list[dict], int
                     continue
                 out.append({"uuid": row["uuid"], "language": row["language"], "site": row["site"], "url": row["url"],
                             "html": html, "gold": gold})
+        if isinstance(fh, HttpRangeFile):
+            log(f"  downloaded {fh.bytes_downloaded/1e6:.2f} MB in {fh.n_requests} request(s)"
+                + (f" ({fh.n_rate_limited} rate-limited)" if fh.n_rate_limited else ""))
+            nbytes = fh.bytes_downloaded
     return out, nbytes
 
 
@@ -233,11 +430,19 @@ def label_counts(cache: Cache) -> Counter:
 
 def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), max_per_lang: int = 400,
              max_mb: int = 600, cache_dir="data/cache", delay: float = 1.0, shards=None, log=print, retries: int = 4,
-             progress=None, max_shards: int = 0, stall_limit: int = 40, should_stop=None) -> dict:
+             progress=None, max_shards: int = 0, stall_limit: int = 40, should_stop=None, token: str | None = None) -> dict:
     """Download up to `max_per_lang` gold-labelled pages per language, reading at most ~`max_mb` MB."""
     cache = Cache(cache_dir, log=lambda m: log(f"  {m}"))
-    log(f"transport: {_transport()}  (MINIXTRACT_TRANSPORT=hf switches to the huggingface_hub client)")
+    tok = token or os.environ.get("HF_TOKEN") or None
+    log(f"transport: {_transport()}  (MINIXTRACT_TRANSPORT=hf switches to the huggingface_hub client) · "
+        f"auth: {'HF token ' + tok[:5] + '…' + tok[-3:] if tok else 'anonymous (set a token to raise the rate limit)'}")
     state = _load_state(cache)
+    # `missing_shards` is per-run information only (shards are never skipped permanently: a "missing" verdict
+    # from an older version could have been a masked rate limit). Older state files may hold such verdicts.
+    stale = state.pop("missing_shards", None) or state.pop("skipped_shards", None) or []
+    if stale:
+        log(f"note: {len(stale)} shard(s) skipped by a previous run will be tried again")
+    state["skipped_shards"] = {}
     langs = list(langs)
     counts = label_counts(cache)
     budget = max_mb * 1_000_000
@@ -248,10 +453,10 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
             progress(min(0.99, frac), label)
 
     report(sum(min(counts[l], max_per_lang) for l in langs) / target, "pages")
-    urls = shards or list_shards(repo)
+    urls = shards or list_shards(repo, log=log, token=tok)
     log(f"{len(urls)} shards listed; cached pages: {dict((l, counts[l]) for l in langs)}; budget {max_mb} MB")
     visited = stall = 0
-    last_err, identical = None, 0
+    last_err, identical, rate_streak = None, 0, 0
     for i, url in enumerate(urls):
         if max_shards and visited >= max_shards:
             log(f"shard cap reached ({max_shards} visited this run) — rerun the download to continue")
@@ -270,46 +475,69 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
         wanted = {l for l in langs if counts[l] < max_per_lang}
         visited += 1
         t0 = time.time()
-        recs, nbytes, gone = None, 0, False
+        name = url.rsplit("/", 1)[-1]
+        recs, nbytes, gone, kind, detail = None, 0, False, None, None
         for attempt in range(max(1, retries)):
             try:
-                recs, nbytes = shard_records(url, wanted, log=log)
+                recs, nbytes = shard_records(url, wanted, log=log, token=tok, should_stop=should_stop)
                 break
             except Exception as e:  # noqa: BLE001
                 kind, wait = _classify(e)
-                detail = f"{type(e).__name__}: {str(e)[:140]}"
-                if kind in ("missing", "auth", "forbidden"):
-                    hint = " (this dataset is public; if your network needs a proxy/token, set HF_TOKEN)" if kind != "missing" else ""
-                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} ({detail}){hint} — skipping")
+                detail = f"{type(e).__name__}: {str(e)[:160]}"
+                if kind == "stopped":
+                    log("stopped by user — everything cached so far is kept; click Download data again anytime")
+                    return _result(counts, langs, state, cache)
+                if kind in ("auth", "forbidden"):
+                    # not per-shard: a bad token or a blocked network would fail the same way on every shard
+                    log(f"[{i+1}/{len(urls)}] {name}: {kind} ({detail}) — stopping. "
+                        + ("The saved Hugging Face token was rejected: fix or remove it in the Data card."
+                           if kind == "auth" else
+                           "Access was refused. If a token is saved in the Data card, check that it is valid; "
+                           "otherwise your network may block huggingface.co."))
+                    return _result(counts, langs, state, cache)
+                if kind == "missing":
+                    log(f"[{i+1}/{len(urls)}] {name}: missing ({detail}) — this shard does not exist, skipping it")
                     gone = True
                     break
                 if attempt < retries - 1:
-                    hint = " (set the HF_TOKEN environment variable to raise the limit)" if kind == "rate" else ""
-                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error ({detail}) — retry {attempt+1}/{retries-1} in {wait}s{hint}")
-                    if detail == last_err:
-                        identical += 1
-                        if identical >= 2:
-                            raise RuntimeError(
-                                f"the same error repeats on every shard ({detail}) — this looks like a bug or a "
-                                f"blocked network, not a transient hiccup; download stopped, cached pages are kept")
-                    else:
-                        identical, last_err = 0, detail
-                    for _ in range(wait * 2):
-                        if should_stop and should_stop():
-                            break
-                        time.sleep(0.5)
+                    hint = " — a free Hugging Face token (Data card) raises the limit" if kind == "rate" else ""
+                    log(f"[{i+1}/{len(urls)}] {name}: {kind} error ({detail}) — retry {attempt+1}/{retries-1} in {wait:g}s{hint}")
+                    if not _sleep(wait, should_stop):
+                        log("stopped by user — everything cached so far is kept; click Download data again anytime")
+                        return _result(counts, langs, state, cache)
                 else:
-                    log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: {kind} error ({detail}) — will retry on the next download run")
+                    log(f"[{i+1}/{len(urls)}] {name}: {kind} error ({detail}) — will retry this shard on the next run")
         if gone:
-            state.setdefault("missing_shards", []).append(url)
+            state["skipped_shards"][url] = f"{kind}: {detail}"
+            state.get("failed_shards", {}).pop(url, None)
+            identical, last_err, rate_streak = 0, None, 0
             _save_state(cache, state)
             continue
         if recs is None:
-            state.setdefault("failed_shards", {})[url] = "retry on next run"
+            state.setdefault("failed_shards", {})[url] = f"{kind}: {detail}"
             _save_state(cache, state)
+            if kind == "other":
+                if detail == last_err:
+                    identical += 1
+                else:
+                    identical, last_err = 1, detail
+                if identical >= 2:
+                    raise RuntimeError(
+                        f"the same error repeats on {identical} shards in a row ({detail}) — this looks like a bug "
+                        f"or a blocked network, not a transient hiccup; download stopped, cached pages are kept")
+            else:
+                identical, last_err = 0, None
+            rate_streak = rate_streak + 1 if kind == "rate" else 0
+            if rate_streak >= 2:
+                log("Hugging Face keeps rate-limiting this connection (HTTP 429). Cached pages are kept. "
+                    "Wait a few minutes and click Download data again, or paste a free access token "
+                    "(https://huggingface.co/settings/tokens, read access) into the Data card — it raises the limit.")
+                break
             continue
         state["traffic_bytes"] += nbytes
         new_rows = []
+        identical, last_err, rate_streak = 0, None, 0          # the shard was read: any error streak ends
+        state.get("failed_shards", {}).pop(url, None)
         if not recs:
             stall += 1
             log(f"[{i+1}/{len(urls)}] {url.rsplit('/', 1)[-1]}: no wanted-language rows — skipped ({time.time()-t0:.1f}s)")
@@ -318,6 +546,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
                 log(f"no wanted-language rows in the last {stall_limit} shards — stopping early; rerun the download later to keep going")
                 break
             continue
+
         stall = 0
         for r in recs:
             l = r["language"]
@@ -343,11 +572,15 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
         if should_stop and should_stop():
             log("stopped by user — everything cached so far is kept; click Download data again anytime")
             break
-    result = {"pages": {l: counts[l] for l in langs}, "traffic_mb": round(state["traffic_bytes"] / 1e6, 1),
-              "shards_done": len(state["done_shards"]), "failed_shards": len(state.get("failed_shards", {})),
-              "labels": str(cache.root / NS / "labels.jsonl")}
+    result = _result(counts, langs, state, cache)
     log(f"done: {result}")
     return result
+
+
+def _result(counts: Counter, langs: list[str], state: dict, cache: Cache) -> dict:
+    return {"pages": {l: counts[l] for l in langs}, "traffic_mb": round(state["traffic_bytes"] / 1e6, 1),
+            "shards_done": len(state["done_shards"]), "failed_shards": len(state.get("failed_shards", {})),
+            "labels": str(cache.root / NS / "labels.jsonl")}
 
 
 def verify(cache_dir="data/cache", log=print) -> dict:
@@ -381,6 +614,7 @@ def main(argv=None):
     ap.add_argument("--retries", type=int, default=4, help="attempts per shard on rate-limit/network errors")
     ap.add_argument("--verify", action="store_true", help="re-hash the cache and refetch broken pages")
     ap.add_argument("--list", action="store_true", help="only list shards")
+    ap.add_argument("--token", default=None, help="Hugging Face access token (or set HF_TOKEN); raises the rate limit")
     args = ap.parse_args(argv)
     if args.list:
         for u in list_shards(args.repo):
@@ -388,7 +622,8 @@ def main(argv=None):
         return 0
     if args.verify:
         verify(args.cache)
-    download(args.repo, tuple(args.langs.split(",")), args.max_per_lang, args.max_mb, args.cache, args.delay, retries=args.retries)
+    download(args.repo, tuple(args.langs.split(",")), args.max_per_lang, args.max_mb, args.cache, args.delay,
+             retries=args.retries, token=args.token or os.environ.get("HF_TOKEN") or None)
     return 0
 
 
