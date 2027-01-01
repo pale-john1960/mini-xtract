@@ -1,5 +1,7 @@
 # mini-xtract
 
+**New here? Read [How mini-xtract works](docs/HOW_IT_WORKS.md)** — a plain-language guide (Part 1, no technical background needed) and a technical reference (Part 2).
+
 Local, CPU-only article extraction from raw HTML for **English, Persian (fa) and Japanese (ja)**:
 title, authors, publication date and body text, predicted by small gradient-boosted-tree models over
 text-block features. No browser, no network calls at inference, NumPy-only model runtime.

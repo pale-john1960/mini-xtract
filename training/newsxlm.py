@@ -645,7 +645,7 @@ def download(repo: str = "ispras-crawlers/newsxlm", langs=("en", "fa", "ja"), ma
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    cache = Cache(cache_dir, log=lambda m: log(f"  {m}"))
+    cache = Cache.shared(cache_dir, log=lambda m: log(f"  {m}"))
     tok = token or os.environ.get("HF_TOKEN") or None
     log(f"transport: {_transport()}  (MINIXTRACT_TRANSPORT=hf switches to the huggingface_hub client) · "
         f"auth: {'HF token ' + tok[:5] + '…' + tok[-3:] if tok else 'anonymous (set a token to raise the limit)'}")
@@ -836,7 +836,7 @@ def _result(counts: Counter, langs: list[str], state: dict, cache: Cache) -> dic
 
 def verify(cache_dir="data/cache", log=print) -> dict:
     """Re-hash cached NewsXLM pages; broken ones are removed so the next download re-fetches them."""
-    cache = Cache(cache_dir)
+    cache = Cache.shared(cache_dir)
 
     def ok(data: bytes, ent) -> bool:
         return len(data) > 500 and b"<" in data

@@ -19,7 +19,8 @@ Newest entries at the bottom. Each entry: date, what was done, decisions, comman
   (`data/evaluations/<id>.json`)
 - Benchmark datasets from the user's reference project are imported as extra gold training data
   (`training/benchmarks.py`: Scrapinghub 181, WCXB 1,842, WebMainBench 545 pages; archives kept in `data/downloads/`)
-- Web UI: `python -m minixtract.web` → Download data → Train → Test → extract (93 tests passing, ~15 s)
+- Web UI: `python -m minixtract.web` → Download data → Train → Test → extract (95 tests passing, ~15 s)
+- User guide: `docs/HOW_IT_WORKS.md` (Part 1 plain language, Part 2 technical), linked from the README
 - **Verified on the real Hugging Face files (2027-01-01):** resolve → 302 → storage, footer-statistics skipping,
   and shards 73–79 yield 146 fa + 96 ja gold pages in 5 s / 7.9 MB
 - Not exercisable from the sandbox: a successful HF shard read (sandbox IP is rate-limited) — the range reader is
@@ -183,4 +184,24 @@ P1 core library → P2 multilingual → P3 data → P4 smoke training → P5 eva
 - `resolve 0031.parquet -> 302 -> us.aws.cdn.hf.co`, tail read `206`, `6/6 row group(s) ruled out by the footer
   statistics`, 2 requests / 0.07 MB for an empty shard; shards 73–79 → 146 fa + 96 ja gold pages with
   title/date/body in 5 s / 7.9 MB. This is the first real-HF validation of the whole download path.
+
+## 2027-01-01 — Session 6: Windows file-lock crash, graceful downloads, user guide
+### Bug from the user's log (Windows)
+- `PermissionError: [WinError 5] Access is denied: manifest.tmp -> manifest.json` during the benchmark import:
+  Windows refuses `os.replace` while another thread has the destination open — the UI's status poll constructs a
+  `Cache` and reads `manifest.json` every poll, racing the job thread's save.
+- Fix: `Cache.shared(root)` — one instance per directory, one lock, so jobs and status polls share one in-memory
+  manifest; `replace_with_retry()` retries the replace for up to ~3 s and otherwise writes the file in place
+  (writing is allowed while a reader holds the file; replacing is not); same for page files, archive moves and
+  unlink. Test simulates the sharing violation.
+### Graceful downloads
+- `do_download` runs NewsXLM → benchmarks → RSS crawl → reference URL list → labelling as independent steps; a
+  failing step is logged and listed in `warnings`, the others finish, the job ends "data ready · N step(s) failed".
+- The reference project's 41-URL article list (encyclopaedia/docs pages in en/fa/ja) is fetched once and labelled
+  with the silver step; its synthetic page generator was not ported (a stopgap by its own description).
+### Documentation
+- `docs/HOW_IT_WORKS.md`: Part 1 for non-technical readers (what it does, the five steps, where the data comes
+  from, how it learns, what Test means, what the buttons mean, what to do when something goes wrong); Part 2
+  technical (pipeline, blocks, features, heads and decisions, metadata, multilingual layer, data and labelling,
+  training, evaluation, downloader internals, model files and API, layout).
 

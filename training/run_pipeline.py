@@ -16,6 +16,8 @@ from .silver import label_index
 
 
 def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_stop=None, token: str | None = None) -> dict:
+    """NewsXLM → benchmark datasets → RSS pages. Each step is independent: if one fails, the error is logged,
+    the others still run, and the result lists the warnings (nothing already saved is lost)."""
     sys_path = Path(__file__).resolve().parents[1]
     import sys
 
@@ -24,32 +26,71 @@ def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_st
     from . import newsxlm
 
     cache = cfg["data"]["raw_dir"]
-    res = {}
+    res = {"warnings": []}
+
+    def step(name: str, fn):
+        if should_stop and should_stop():
+            log(f"stopped by user — {name} skipped (click Download data again to continue)")
+            return None
+        try:
+            return fn()
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:  # noqa: BLE001
+            msg = f"{name} failed: {type(e).__name__}: {str(e)[:200]}"
+            log(msg + " — continuing with the other steps; rerun the download to retry this one")
+            res["warnings"].append(msg)
+            return None
+
     if cfg["newsxlm"].get("max_per_lang", 0) > 0:
-        log("verifying cached NewsXLM pages …")
-        newsxlm.verify(cache, log=log)
-        res = newsxlm.download(langs=tuple(cfg["crawl"]["langs"]), max_per_lang=cfg["newsxlm"]["max_per_lang"],
-                               max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
-                               delay=cfg["newsxlm"].get("delay", 1.0), log=log, should_stop=should_stop,
-                               progress=progress, token=token)
+        def newsxlm_step():
+            log("verifying cached NewsXLM pages …")
+            newsxlm.verify(cache, log=log)
+            return newsxlm.download(langs=tuple(cfg["crawl"]["langs"]), max_per_lang=cfg["newsxlm"]["max_per_lang"],
+                                    max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
+                                    delay=cfg["newsxlm"].get("delay", 1.0), log=log, should_stop=should_stop,
+                                    progress=progress, token=token)
+
+        out = step("NewsXLM download", newsxlm_step)
+        if out:
+            res.update(out)
     bench = cfg.get("benchmarks") or {}
-    if bench.get("sources") and not (should_stop and should_stop()):
-        from .benchmarks import run as run_bench
+    if bench.get("sources"):
+        def bench_step():
+            from .benchmarks import run as run_bench
 
-        log("importing public gold benchmark datasets (Scrapinghub, WCXB, WebMainBench) …")
-        res["benchmarks"] = run_bench(cache, log=log, progress=progress, should_stop=should_stop, token=token,
-                                      sources=tuple(bench["sources"]), webmainbench=str(bench.get("webmainbench", "545")))
-    if rss and not (should_stop and should_stop()):
-        from .feeds import crawl
+            log("importing public gold benchmark datasets (Scrapinghub, WCXB, WebMainBench) …")
+            return {"benchmarks": run_bench(cache, log=log, progress=progress, should_stop=should_stop, token=token,
+                                            sources=tuple(bench["sources"]), webmainbench=str(bench.get("webmainbench", "545")))}
 
-        log("crawling RSS feeds for extra pages …")
-        crawl(langs=cfg["crawl"]["langs"], out_dir=cache, per_feed=cfg["crawl"]["per_feed"], delay=cfg["crawl"]["delay"],
-              log=log, should_stop=should_stop)
-    if rss and not (should_stop and should_stop()):
-        log("labelling RSS pages …")
-        label_index(cache, log=log, progress=progress, should_stop=should_stop)
-    elif should_stop and should_stop():
-        log("stopped by user — RSS crawl skipped; click Download data again to continue")
+        res.update(step("benchmark datasets", bench_step) or {})
+    if rss:
+        def crawl_step():
+            from .feeds import crawl
+
+            log("crawling RSS feeds for extra pages …")
+            return crawl(langs=cfg["crawl"]["langs"], out_dir=cache, per_feed=cfg["crawl"]["per_feed"],
+                         delay=cfg["crawl"]["delay"], log=log, should_stop=should_stop)
+
+        step("RSS crawl", crawl_step)
+
+        def reference_step():
+            from .feeds import crawl_reference
+
+            log("fetching the reference project's article list (encyclopaedia and documentation pages) …")
+            return crawl_reference(cache, log=log, should_stop=should_stop)
+
+        step("reference URL list", reference_step)
+
+        def label_step():
+            from .silver import label_index
+
+            log("labelling RSS pages …")
+            return label_index(cache, log=log, progress=progress, should_stop=should_stop)
+
+        step("RSS labelling", label_step)
+    if res["warnings"]:
+        log(f"download finished with {len(res['warnings'])} warning(s): " + " | ".join(w.split(": ", 1)[0] + " failed" for w in res["warnings"]))
     return res
 
 

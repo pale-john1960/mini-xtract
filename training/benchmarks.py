@@ -22,7 +22,7 @@ import tarfile
 import time
 from pathlib import Path
 
-from .cache import Cache
+from .cache import Cache, replace_with_retry
 from .newsxlm import BROWSER_UA, HttpError, _classify, _sleep
 
 NS = "bench"
@@ -61,7 +61,7 @@ def fetch(url: str, dest: Path, log=print, should_stop=None, token: str | None =
         try:
             with s.get(url, headers=headers, stream=True, timeout=(20, 120), allow_redirects=True) as r:
                 if r.status_code == 416 and pos:
-                    part.replace(dest)
+                    replace_with_retry(part, dest)
                     log(f"  {dest.name} complete ({pos/1e6:.1f} MB)")
                     return dest
                 if r.status_code in (401, 403, 404):
@@ -85,7 +85,7 @@ def fetch(url: str, dest: Path, log=print, should_stop=None, token: str | None =
                             raise HttpError(499, url)
                 if total and got < total:
                     raise IOError(f"incomplete {got}/{total}")
-                part.replace(dest)
+                replace_with_retry(part, dest)
                 log(f"  saved {dest} ({got/1e6:.1f} MB, {time.time()-t0:.0f}s)")
                 return dest
         except HttpError as e:
@@ -190,7 +190,7 @@ def _open_member(tf, m) -> bytes:
 
 # ---------------------------------------------------------------- importers
 def import_scrapinghub(cache_dir, archive: Path | None = None, log=print, should_stop=None) -> dict:
-    cache = Cache(cache_dir, log=log)
+    cache = Cache.shared(cache_dir, log=log)
     archive = archive or downloads_dir(cache_dir) / "scrapinghub.tar.gz"
     if not Path(archive).exists():
         got = fetch(SCRAPINGHUB_URL, archive, log=log, should_stop=should_stop)
@@ -225,7 +225,7 @@ def import_scrapinghub(cache_dir, archive: Path | None = None, log=print, should
 
 
 def import_wcxb(cache_dir, archive: Path | None = None, log=print, should_stop=None) -> dict:
-    cache = Cache(cache_dir, log=log)
+    cache = Cache.shared(cache_dir, log=log)
     archive = archive or downloads_dir(cache_dir) / "wcxb.tar.gz"
     if not Path(archive).exists():
         for url in WCXB_URLS:
@@ -270,7 +270,7 @@ def import_wcxb(cache_dir, archive: Path | None = None, log=print, should_stop=N
 
 def import_webmainbench(cache_dir, path: Path | None = None, full: bool = False, log=print, should_stop=None,
                         token: str | None = None, limit: int = 0) -> dict:
-    cache = Cache(cache_dir, log=log)
+    cache = Cache.shared(cache_dir, log=log)
     path = Path(path) if path else downloads_dir(cache_dir) / ("webmainbench.jsonl" if full else "webmainbench_545.jsonl")
     if not path.exists():
         got = fetch(WMB_FULL_URL if full else WMB_545_URL, path, log=log, should_stop=should_stop, token=token)

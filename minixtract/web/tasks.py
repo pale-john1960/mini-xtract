@@ -43,7 +43,11 @@ def make_task(kind: str, cache_dir: Path, jobs, params: dict | None = None):
             if stopped():
                 job.finish(stopped=True)
                 return
-            if isinstance(res, dict) and res.get("step_complete"):
+            if isinstance(res, dict) and res.get("warnings"):
+                job.log(f"{len(res['warnings'])} step(s) failed — everything else was saved. Fix the cause (see the lines above) "
+                        "and click Download data again to retry only what failed.")
+                job.set_progress(1.0, f"data ready · {len(res['warnings'])} step(s) failed, see the log")
+            elif isinstance(res, dict) and res.get("step_complete"):
                 job.log("Step complete — click Download data again to continue where this step stopped.")
                 job.set_progress(1.0, "step complete — download again to continue")
             else:

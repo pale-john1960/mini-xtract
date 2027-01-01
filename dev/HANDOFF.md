@@ -5,6 +5,7 @@ using block-level features + gradient-boosted trees. Goal: beat https://webxtrac
 Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/setup_ssh.sh`).
 
 ## Reading order
+0. `docs/HOW_IT_WORKS.md` — user-facing guide (plain-language part + technical part)
 1. `dev/PLAN.md` — goals, decisions, phases with status checkboxes
 2. `dev/DEVLOG.md` — what each session did (newest last), incl. exact commands that worked
 3. `dev/ARCHITECTURE.md` — pipeline, features, model format
@@ -49,7 +50,7 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
 
 ## Quick commands
 ```bash
-python -m pytest -q                                    # 93 tests (~15 s; MINIXTRACT_RETRY_SCALE=0 makes retry sleeps instant)
+python -m pytest -q                                    # 95 tests (~15 s; MINIXTRACT_RETRY_SCALE=0 makes retry sleeps instant)
 python -m minixtract.web                               # UI on http://127.0.0.1:8765
 python -m minixtract.web --train                       # headless download + train + serve
 python -m training.newsxlm --verify                    # re-hash the cache, refetch broken pages

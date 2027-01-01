@@ -104,7 +104,7 @@ def crawl(langs=None, out_dir="data/cache", per_feed=12, delay=1.0, index_pages=
           max_pages=None, log=print, progress=None, should_stop=None) -> dict:
     """Download up to `per_feed` articles per feed for each language into the cache.
     Pages already in the cache (verified by size/sha) are never downloaded again."""
-    cache = Cache(out_dir)
+    cache = Cache.shared(out_dir)
     out = cache.root / "rss"
     out.mkdir(parents=True, exist_ok=True)
     index_path = out / "index.jsonl"
@@ -191,6 +191,56 @@ def _store(cache: Cache, index_file, lang: str, url: str, html: bytes, kind: str
     index_file.write(json.dumps(rec, ensure_ascii=False) + "\n")
     index_file.flush()
     return True
+
+
+# Article URLs from the user's earlier (reference) project: encyclopaedia and documentation pages in en/fa/ja.
+REFERENCE_URLS = [
+    ("en", "https://en.wikipedia.org/wiki/Web_scraping"), ("en", "https://en.wikipedia.org/wiki/HTML"),
+    ("en", "https://en.wikipedia.org/wiki/JavaScript"), ("en", "https://en.wikipedia.org/wiki/Machine_learning"),
+    ("en", "https://en.wikipedia.org/wiki/Artificial_intelligence"),
+    ("en", "https://developer.mozilla.org/en-US/docs/Web/HTTP/Overview"),
+    ("en", "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API"),
+    ("en", "https://docs.python.org/3/tutorial/introduction.html"),
+    ("en", "https://www.gnu.org/philosophy/free-sw.en.html"), ("en", "https://www.w3.org/History.html"),
+    ("en", "https://info.cern.ch/hypertext/WWW/TheProject.html"), ("en", "https://webaim.org/intro/"),
+    ("en", "https://go.dev/doc/effective_go"), ("en", "https://web.dev/articles/howbrowserswork"),
+    ("fa", "https://fa.wikipedia.org/wiki/تهران"), ("fa", "https://fa.wikipedia.org/wiki/هوش_مصنوعی"),
+    ("fa", "https://fa.wikipedia.org/wiki/اینترنت"), ("fa", "https://fa.wikipedia.org/wiki/زبان_فارسی"),
+    ("fa", "https://fa.wikipedia.org/wiki/برنامه‌نویسی"), ("fa", "https://fa.wikipedia.org/wiki/ماه"),
+    ("fa", "https://fa.wikipedia.org/wiki/ورزش"), ("fa", "https://fa.wikipedia.org/wiki/موسیقی"),
+    ("ja", "https://ja.wikipedia.org/wiki/東京"), ("ja", "https://ja.wikipedia.org/wiki/人工知能"),
+    ("ja", "https://ja.wikipedia.org/wiki/インターネット"), ("ja", "https://ja.wikipedia.org/wiki/日本語"),
+    ("ja", "https://ja.wikipedia.org/wiki/プログラミング"), ("ja", "https://ja.wikipedia.org/wiki/月"),
+    ("ja", "https://ja.wikipedia.org/wiki/スポーツ"), ("ja", "https://ja.wikipedia.org/wiki/音楽"),
+]
+
+
+def crawl_reference(out_dir="data/cache", log=print, should_stop=None, urls=None) -> dict:
+    """Fetch the reference project's article list once (cached like RSS pages, labelled by the same silver step)."""
+    cache = Cache.shared(out_dir, log=log)
+    known = {r["url"] for r in load_index(out_dir)}
+    out = Path(out_dir) / "rss"
+    out.mkdir(parents=True, exist_ok=True)
+    n, failed = 0, 0
+    with open(out / "index.jsonl", "a", encoding="utf-8") as index_file:
+        for lang, url in (urls or REFERENCE_URLS):
+            if should_stop and should_stop():
+                break
+            if url in known:
+                continue
+            try:
+                html = http_get(url, timeout=25)
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                if failed <= 3:
+                    log(f"[{lang}] reference page failed {url}: {type(e).__name__}")
+                continue
+            _store(cache, index_file, lang, url, html, "article", "reference", "reference list")
+            n += 1
+            time.sleep(0.5)
+    log(f"reference URL list: {n} new page(s)" + (f", {failed} refused by the site (HTTP error) — skipped" if failed else "")
+        + " (now labelled like the RSS pages)")
+    return {"new": n}
 
 
 def load_index(out_dir="data/cache") -> list[dict]:

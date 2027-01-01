@@ -106,7 +106,7 @@ def data_info(cache_dir: Path) -> dict:
         from training.newsxlm import label_counts
     except Exception:  # noqa: BLE001
         return info
-    cache = Cache(cache_dir)
+    cache = Cache.shared(cache_dir)
     counts = label_counts(cache) if (cache_dir / "newsxlm").exists() else {}
     state = {}
     sp = cache_dir / "newsxlm" / "state.json"

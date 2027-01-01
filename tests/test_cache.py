@@ -225,3 +225,43 @@ def test_open_transports(monkeypatch, tmp_path):
     newsxlm._open(url, log=lambda m: None).read()
     assert calls["path"] == "hf://datasets/a/b@refs/convert/parquet/default/train/0000.parquet"
     monkeypatch.delenv("MINIXTRACT_TRANSPORT")
+
+
+def test_manifest_save_survives_windows_sharing_violation(tmp_path, monkeypatch):
+    """Windows refuses os.replace while another thread/process has manifest.json open (WinError 5)."""
+    import os
+
+    import training.cache as cm
+
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def flaky_replace(src, dst, **kw):
+        calls["n"] += 1
+        if calls["n"] <= 7:                       # a status poll / antivirus holds the file for a moment
+            raise PermissionError(5, "Access is denied", str(dst))
+        return real_replace(src, dst, **kw)
+
+    monkeypatch.setattr(cm.os, "replace", flaky_replace)
+    monkeypatch.setattr(cm.time, "sleep", lambda s: None)
+    c = cm.Cache(tmp_path / "c")
+    c.put("a/1", b"<html>ok</html>")
+    assert calls["n"] == 9 and c.has("a/1")          # 7 refusals + 1 success (page), then the manifest
+    assert json.loads((tmp_path / "c" / "manifest.json").read_text())["entries"]["a/1"]["bytes"] == 15
+
+    # replace keeps failing (file held for a long time): the manifest is written in place instead of crashing
+    monkeypatch.setattr(cm.os, "replace", lambda *a, **k: (_ for _ in ()).throw(PermissionError(5, "Access is denied")))
+    c.put("a/2", b"<html>ok too</html>")
+    assert json.loads((tmp_path / "c" / "manifest.json").read_text())["entries"]["a/2"]["bytes"] == 19
+    assert not (tmp_path / "c" / "manifest.tmp").exists()
+
+
+def test_shared_cache_is_one_instance_per_directory(tmp_path):
+    from training.cache import Cache
+
+    a = Cache.shared(tmp_path / "s")
+    b = Cache.shared(str(tmp_path / "s"))
+    assert a is b
+    a.put("x/1", b"<html>shared</html>")
+    assert b.has("x/1") and (tmp_path / "s" / "x" / "1.html.gz").exists() or b.path("x/1").exists()
+    assert Cache.shared(tmp_path / "other") is not a
