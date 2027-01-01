@@ -29,7 +29,8 @@ def make_task(kind: str, cache_dir: Path, jobs, params: dict | None = None):
         token = user_settings.hf_token(cache_dir)       # data/settings.json, else HF_TOKEN
         cfg = _cfg()
         cfg["data"]["raw_dir"] = str(cache_dir)
-        cfg["data"]["labels"] = f"{cache_dir}/rss/labels.jsonl,{cache_dir}/newsxlm/labels.jsonl"
+        cfg["data"]["labels"] = (f"{cache_dir}/rss/labels.jsonl,{cache_dir}/newsxlm/labels.jsonl,"
+                                f"{cache_dir}/bench/labels.jsonl")
         cfg["data"]["features_dir"] = str(Path(cache_dir).parent / "features")
         cfg["model_path"] = str(root / "minixtract" / "models" / "model.json.gz")
         if kind == "download":
@@ -37,8 +38,8 @@ def make_task(kind: str, cache_dir: Path, jobs, params: dict | None = None):
 
             job.set_progress(0.01, "starting download")
             with jobs.redirect(job):
-                do_download(cfg, log=job.log, progress=lambda f, l="": job.set_progress(f, l or "downloading"),
-                            should_stop=stopped, token=token)
+                res = do_download(cfg, log=job.log, progress=lambda f, l="": job.set_progress(f, l or "downloading"),
+                                  should_stop=stopped, token=token)
             if stopped():
                 job.finish(stopped=True)
                 return

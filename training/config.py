@@ -8,6 +8,7 @@ import yaml
 DEFAULTS = {
     "data": {"raw_dir": "data/cache", "labels": "data/cache/rss/labels.jsonl,data/cache/newsxlm/labels.jsonl",
              "features_dir": "data/features"},
+    "benchmarks": {"sources": ["scrapinghub", "wcxb", "webmainbench"], "webmainbench": "545"},
     "newsxlm": {"max_per_lang": 400, "max_mb": 600},
     "crawl": {"per_feed": 12, "delay": 1.0, "langs": ["en", "fa", "ja"]},
     "train": {

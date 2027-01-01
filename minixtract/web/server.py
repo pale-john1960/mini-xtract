@@ -124,6 +124,12 @@ def data_info(cache_dir: Path) -> dict:
     nx_stored = cache.stats("newsxlm/")["stored_bytes"]
     rss_stored = cache.stats("rss/")["stored_bytes"]
     info["rss"] = {"pages": rss_pages, "labels": rss_labels, "stored_bytes": rss_stored}
+    try:
+        from training.benchmarks import label_counts as bench_counts
+
+        info["bench"] = {"pages": bench_counts(cache_dir), "stored_bytes": cache.stats("bench/")["stored_bytes"]}
+    except Exception:  # noqa: BLE001
+        info["bench"] = {"pages": {}, "stored_bytes": 0}
     info["newsxlm"]["stored_bytes"] = nx_stored
     info["bytes"] = nx_stored + rss_stored
     return info
@@ -228,13 +234,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _file(self, path: Path, content_type: str):
+    def _file(self, path: Path, content_type: str, download_name: str | None = None):
         if not path.exists():
             self.send_error(404)
             return
         data = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        if download_name:
+            self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
@@ -263,6 +271,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/results":
             p = REPO / "benchmarks" / "RESULTS.md"
             self._json({"markdown": p.read_text(encoding="utf-8") if p.exists() else None})
+        elif path.startswith("/api/models/") and path.endswith("/file"):
+            from . import models as model_registry
+
+            model_id = path[len("/api/models/"):-len("/file")]
+            if not model_registry.MODEL_ID.match(model_id) or not (model_registry.MODELS_DIR / f"{model_id}.json.gz").is_file():
+                self.send_error(404)
+                return
+            self._file(model_registry.MODELS_DIR / f"{model_id}.json.gz", "application/gzip",
+                       download_name=f"{model_id}.json.gz")
         elif path.startswith("/api/examples/"):
             lang = path.rsplit("/", 1)[-1].replace(".html", "")
             if lang not in ("en", "fa", "ja"):

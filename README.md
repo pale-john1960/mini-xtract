@@ -28,8 +28,10 @@ and where each file is written) → **Train model** (a few minutes; live
 log) → extract. If Hugging Face rate-limits the download (`429` in the console), paste a free access token
 (<https://huggingface.co/settings/tokens>, read access) into the token field of the Data card — the download
 resumes where it stopped. Every training run saves `minixtract/models/model.json.gz` (the latest model) plus a
-timestamped copy (`model-YYYYMMDD-HHMMSS.json.gz`); pick any of them in the **Model** menu of the extractor and
-press **Test** next to a model to score it on the downloaded pages (body F1, title/author/date accuracy).
+timestamped copy (`model-YYYYMMDD-HHMMSS.json.gz`); pick any of them in the **Model** menu of the extractor,
+press **Test** next to a model to score it on the downloaded pages (body F1, title/author/date accuracy), or
+**Download** to save the model file. The download step also imports three public gold benchmark sets (Scrapinghub,
+WCXB, WebMainBench) as extra training data; their archives are kept in `data/downloads/`.
 Headless equivalents:
 ```bash
 python -m minixtract.web --train          # download + train, then serve

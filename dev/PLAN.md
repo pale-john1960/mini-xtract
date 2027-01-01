@@ -150,11 +150,17 @@ Goal: `pip install` → `python -m minixtract.web` → **Download data** → **T
       unchanged (400 → ~1,200 pages, well under 1 GB extracted data)
 - [x] evaluate job + **Test** buttons; per-model results in the Model panel and Report; clean job consoles
 - [x] RSS crawler uses browser-like headers
-- [!] the user's machine is the only place a full HF read can be verified — read the console lines if it fails
+- [x] full HF read verified from the sandbox on 2027-01-01 (resolve → storage, footer statistics, fa/ja pages)
 - [x] user's real log (2026-12-31): HTTP path OK; fa/ja = 0 because the dataset is sorted by language blocks and the
       early stop ended before the Persian block → footer-statistics skipping, 4 parallel readers, no early stop
 - [x] "stopping" jobs block new jobs (Train started while the download thread was still crawling)
 - [x] readable Train log; Test reports held-out sites separately; no `tabulate` crash; LightGBM warning spam gone
+
+### P10 — Benchmark gold data, model download  ✅
+- [x] `training/benchmarks.py`: Scrapinghub (181), WCXB (1,842), WebMainBench 545 (545) as extra gold training
+      data; one-time resumable archives in `data/downloads/`; labels in `bench/labels.jsonl`
+- [x] model file download per model; model list refreshes on focus; missing model → message + Auto
+- [x] download job `NameError` fixed; 93 tests
 
 ### Next steps (recommended order)
 1. Run the NewsXLM download + full training on a machine with HF access; check `MODEL_CARD.md` OOF metrics.

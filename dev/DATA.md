@@ -20,6 +20,14 @@ All sources are public. Nothing raw is committed to the repository (`data/` is g
   dataset data read for training) keep the download bounded; the training data actually stored on disk is a few
   dozen MB (gzipped HTML). `data/settings.json` (next to the cache) holds the optional Hugging Face token.
 
+| **Scrapinghub article-extraction-benchmark** (MIT) | 181 news pages | gold body + url | `training/benchmarks.py` (part of the download step) | archive saved once in `data/downloads/scrapinghub.tar.gz` (29 MB) |
+| **WCXB** web-content-extraction-benchmark (CC-BY-4.0) | 1,842 pages (mostly English) | gold title, author, date, main content | same | `wcxb.tar.gz` (82 MB) |
+| **WebMainBench 545** (Apache-2.0) | 545 pages: en 465, zh 69, ja 8, others 3 | gold main content (+ title/date when present) | same (`webmainbench: "545"` in the config; `"full"` = 7,809 pages, `"off"`) | `webmainbench_545.jsonl` (109 MB); these are the datasets the user's reference project used |
+
+Benchmark pages are stored in the cache as `bench/<source>/<id>.gz` with labels in `bench/labels.jsonl` (same
+schema as the other sources). Archives in `data/downloads/` are downloaded once with resume support and never
+again; if you already have them, copy them there. Total extra download ≈ 220 MB, total gold pages ≈ 2,570.
+
 ## How the NewsXLM download works (and what the log shows)
 The loader never downloads the ~48 GB dataset. For every parquet shard it opens the file over HTTP with **range
 requests** (`training/newsxlm.py: HttpRangeFile`), reads the parquet footer (one request for the last 64 KB, which also
@@ -28,10 +36,12 @@ without any further request (the dataset is sorted by language, so most row grou
 groups that may contain a wanted language are read (`language` column first, then `html`/`annotations`). Shards are
 read by 4 threads in parallel; a shard without wanted languages costs 2 requests (resolve + footer).
 
-**The dataset is sorted in language blocks** (checked on 2026-12-31 by sampling rows): rows 0–100 Bulgarian,
-200–10,300 English, 10,400–13,200 Russian, Persian around 13,500, then Arabic, Spanish, French, Portuguese, … with
-many small blocks near the end. So the Persian/Japanese shards are *late* in the list: the loader reads all shards
-and never stops early on "empty" ones.
+**The dataset is sorted in language blocks** (checked on 2026-12-31 by sampling rows and verified with real shard
+reads on 2027-01-01): rows 0–100 Bulgarian, 200–10,300 English, 10,400–13,200 Russian, then **Persian and Japanese
+in shards ~73–79** (146 fa + 96 ja gold pages found there in 5 s / 7.9 MB), then Arabic, Spanish, French, … with
+many small blocks near the end. The loader reads all shards and never stops early on "empty" ones. A shard without
+wanted languages costs 2 requests (resolve + footer) and ~0.07 MB. Some NewsXLM "fa" rows come from Afghan sites
+and are Pashto/Dari rather than Iranian Persian.
 
 **Why one "resolve" per shard.** Hugging Face meters its *resolver* links (anything with `/resolve/`) per IP address
 (anonymous) or per account (token), in 5-minute windows; storage (CDN) reads are not metered that way. So the first

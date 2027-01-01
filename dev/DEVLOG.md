@@ -17,7 +17,11 @@ Newest entries at the bottom. Each entry: date, what was done, decisions, comman
   without `tabulate`; Test reports held-out sites (never trained on) separately from all pages
 - Model testing: **Test** button per trained model → evaluate job → results in the Model panel and Report
   (`data/evaluations/<id>.json`)
-- Web UI: `python -m minixtract.web` → Download data → Train → Test → extract (89 tests passing, ~14 s)
+- Benchmark datasets from the user's reference project are imported as extra gold training data
+  (`training/benchmarks.py`: Scrapinghub 181, WCXB 1,842, WebMainBench 545 pages; archives kept in `data/downloads/`)
+- Web UI: `python -m minixtract.web` → Download data → Train → Test → extract (93 tests passing, ~15 s)
+- **Verified on the real Hugging Face files (2027-01-01):** resolve → 302 → storage, footer-statistics skipping,
+  and shards 73–79 yield 146 fa + 96 ja gold pages in 5 s / 7.9 MB
 - Not exercisable from the sandbox: a successful HF shard read (sandbox IP is rate-limited) — the range reader is
   verified against a local range server (incl. 429/401/416) and against GitHub raw (redirects + 206)
 
@@ -162,4 +166,21 @@ P1 core library → P2 multilingual → P3 data → P4 smoke training → P5 eva
 ### Not verified here
 - A real HF read (sandbox IP is rate-limited). The footer-statistics path is unit-tested on a synthetic shard.
 - Where the Japanese rows are (sampling at step 100 was rate-limited after row 13,300); the full scan finds them.
+
+## 2027-01-01 — Session 5: benchmark datasets, model download, two bugs
+### Bugs from the user's log
+- `NameError: name 'res' is not defined` at the end of the download job: the step-complete check read a variable
+  that was never assigned (the download itself had finished). Fixed.
+- A model deleted outside the UI stayed in the dropdown: the list only refreshed on job events. The page now
+  refreshes when it regains focus / every 60 s, and extraction with a missing model says so and falls back to Auto.
+### Features
+- `training/benchmarks.py`: the three public gold datasets the user's reference project used (Scrapinghub
+  article-extraction-benchmark, WCXB, WebMainBench 545) are imported as training data: resumable one-time archive
+  downloads in `data/downloads/`, pages in the verified cache, labels in `bench/labels.jsonl`. Real run here:
+  181 + 1,842 + 545 pages (en 2,017 / zh 69 / ja 10 / other 7), ~220 MB of archives.
+- Model download: `GET /api/models/<id>/file` (installed ids only) + a Download button per model.
+### Verified against Hugging Face (the sandbox IP was not rate-limited this time)
+- `resolve 0031.parquet -> 302 -> us.aws.cdn.hf.co`, tail read `206`, `6/6 row group(s) ruled out by the footer
+  statistics`, 2 requests / 0.07 MB for an empty shard; shards 73–79 → 146 fa + 96 ja gold pages with
+  title/date/body in 5 s / 7.9 MB. This is the first real-HF validation of the whole download path.
 

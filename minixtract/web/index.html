@@ -374,7 +374,7 @@ footer a:hover{color:var(--text)}
           <button class="btn primary small" id="dlBtn"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16"/></svg>Download data</button>
           <button class="btn small" id="verifyBtn">Verify cache</button>
         </div>
-        <div class="hint" id="dataHint">Up to 400 gold-labelled pages per language (about 1,200 pages, well under 1 GB of training data). Each click reads up to 600 MB from the dataset in one step — if the languages are not complete yet, click <b>Download data</b> again and it continues where the step stopped. Nothing is downloaded twice: every file is verified and skipped on reruns.</div>
+        <div class="hint" id="dataHint">Up to 400 gold-labelled pages per language (about 1,200 pages) plus three public gold benchmark sets (Scrapinghub, WCXB, WebMainBench; ~2,500 English pages, a few Japanese) — together well under 1 GB of training data. Their archives are saved once in <code>data/downloads/</code>; if you already have them, put them there and nothing is downloaded.  Each click reads up to 600 MB from the dataset in one step — if the languages are not complete yet, click <b>Download data</b> again and it continues where the step stopped. Nothing is downloaded twice: every file is verified and skipped on reruns.</div>
         <div class="token-row">
           <input class="input" id="hfToken" type="password" autocomplete="off" spellcheck="false" placeholder="hf_…  Hugging Face token (optional — raises the download rate limit)">
           <button class="btn small" id="tokenBtn">Save token</button>
@@ -500,6 +500,7 @@ footer a:hover{color:var(--text)}
       <div class="stat"><span>RSS pages / labelled</span><b>${d.rss.pages || 0} / ${d.rss.labels || 0}</b></div>
       <div class="stat"><span>Read from dataset (all steps)</span><b>${(d.newsxlm.traffic_mb || 0)} MB</b></div>
       <div class="stat"><span>Shards finished</span><b>${d.newsxlm.shards_done || 0}</b></div>
+      <div class="stat"><span>Benchmark pages · gold (en/ja)</span><b class="${Object.keys(d.bench?.pages || {}).length ? "ok" : ""}">${Object.values(d.bench?.pages || {}).reduce((a, b) => a + b, 0)} pages</b></div>
       <div class="stat"><span>Cache on disk</span><b>${fmtBytes(d.bytes || 0)}</b></div>`;
     const heads = Object.entries(m.heads || {});
     const others = list.filter((mm) => mm.kind === "trained" && !mm.latest);
@@ -525,10 +526,10 @@ footer a:hover{color:var(--text)}
       <div class="stat"><span>Created</span><b>${m.created ? esc(fmtWhen(m.created)) : "—"}</b></div>
       <div class="stat"><span>Size</span><b>${m.bytes ? fmtBytes(m.bytes) : "—"}</b></div>
       ${heads.map(([h, v]) => `<div class="stat"><span>head · ${h}</span><b>${v.trees} trees · ${v.features} feats</b></div>`).join("")}
-      <div class="stat"><span>Test on labelled pages</span><button class="btn small" data-test="model" title="Score this model on the downloaded labelled pages (body F1, title, author, date)">Test latest</button></div>
+      <div class="stat"><span>Test on labelled pages</span><span style="white-space:nowrap"><button class="btn small" data-test="model" title="Score this model on the downloaded labelled pages (body F1, title, author, date)">Test latest</button> <a class="btn small" href="/api/models/model/file" download="model.json.gz" title="Save this model file">Download</a></span></div>
       ${latest && evOf(latest) ? `<div class="stat"><span>Latest model · tested ${esc(fmtWhen((latest.evaluation || {}).created || ""))}</span><b>${esc(evText(latest).replace("tested: ", ""))}</b></div>` : ""}
       ${others.length ? `<div class="model-list"><div class="sub" style="margin-top:10px">Earlier training runs — pick one in the Model menu above, or test it</div>${
-        others.map((mm) => `<div class="stat"><span>${esc(mm.id)} · ${fmtBytes(mm.bytes || 0)}${esc(f1of(mm))}<br><small>${esc(evText(mm))}</small></span><span style="white-space:nowrap"><button class="btn small" data-test="${esc(mm.id)}">Test</button> <button class="btn small danger" data-del="${esc(mm.id)}" title="Delete this copy">delete</button></span></div>`).join("")}</div>` : ""}`;
+        others.map((mm) => `<div class="stat"><span>${esc(mm.id)} · ${fmtBytes(mm.bytes || 0)}${esc(f1of(mm))}<br><small>${esc(evText(mm))}</small></span><span style="white-space:nowrap"><button class="btn small" data-test="${esc(mm.id)}">Test</button> <a class="btn small" href="/api/models/${encodeURIComponent(mm.id)}/file" download="${esc(mm.id)}.json.gz" title="Save this model file">Download</a> <button class="btn small danger" data-del="${esc(mm.id)}" title="Delete this copy">delete</button></span></div>`).join("")}</div>` : ""}`;
     $("#mlHint").style.display = status.extras.lightgbm ? "none" : "";
     // report: model card + results
     const rep = [];
@@ -581,7 +582,15 @@ footer a:hover{color:var(--text)}
       const r = await api("/api/extract", req); current = r;
       $("#skeleton").classList.add("collapsed"); $("#out").classList.remove("collapsed"); renderOutput();
       if (req.name && files.length > 1) addToBatch(req.name, r);
-    } catch (e) { $("#skeleton").classList.add("collapsed"); $("#placeholder").classList.remove("collapsed"); toast(e.message, false); }
+    } catch (e) {
+      $("#skeleton").classList.add("collapsed"); $("#placeholder").classList.remove("collapsed");
+      toast(e.message, false);
+      if (/not installed|unknown model/i.test(e.message)) {        // the selected model file was removed: say so, go back to Auto
+        toast("The selected model is no longer installed — switched back to Auto", false);
+        $("#model").value = "auto";
+        refreshStatus();
+      }
+    }
     finally { $("#extractBtn").disabled = false; }
   }
   $("#extractBtn").onclick = run;
@@ -742,6 +751,12 @@ footer a:hover{color:var(--text)}
       } else await refreshStatus();
     } catch { timer = setTimeout(pollJob, 3000); }
   }
+
+  // ---------- keep the model list current (files may be added/removed outside the UI)
+  let lastFocus = 0;
+  window.addEventListener("focus", () => { const now = Date.now(); if (now - lastFocus > 3000) { lastFocus = now; refreshStatus(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshStatus(); });
+  setInterval(() => { if (!status?.job || status.job.state !== "running") refreshStatus(); }, 60000);
 
   // ---------- boot
   (async () => {

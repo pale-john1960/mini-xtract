@@ -159,3 +159,18 @@ def test_evaluate_job_scores_the_chosen_model(base_url, tmp_path, monkeypatch):
     assert st["evaluation"]["id"] == "model-20261230-090000" and "body_mean_f1" in st["evaluation"]["markdown"]
     assert (tmp / "data" / "evaluations" / "model-20261230-090000.json").exists()
     assert by_id["model"]["evaluation"] is None                   # only the tested copy has a result
+
+
+def test_model_file_download_is_restricted_to_installed_models(base_url):
+    url, tmp = base_url
+    with urllib.request.urlopen(url + "/api/models/smoke/file", timeout=20) as r:
+        data = r.read()
+        assert r.status == 200 and data[:2] == b"\x1f\x8b"                      # gzip model file
+        assert r.headers.get("Content-Disposition") == 'attachment; filename="smoke.json.gz"'
+    assert data == (tmp / "models" / "smoke.json.gz").read_bytes()
+    for bad in ("nope", "..%2F..%2Fetc%2Fpasswd", "smoke.json", "model.json"):
+        try:
+            urllib.request.urlopen(url + f"/api/models/{bad}/file", timeout=20)
+            raise AssertionError(f"{bad} should not be downloadable")
+        except urllib.error.HTTPError as e:
+            assert e.code == 404

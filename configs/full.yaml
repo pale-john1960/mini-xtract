@@ -3,6 +3,9 @@
 #
 #   python -m minixtract.web                 # UI: Download data -> Train
 #   python -m minixtract.web --train         # or headless: download + train + serve
+benchmarks:
+  sources: [scrapinghub, wcxb, webmainbench]   # public gold data (en, some ja): MIT / CC-BY-4.0 / Apache-2.0
+  webmainbench: "545"                          # "545" subset, "full" (7,809 pages) or "off"
 newsxlm:
   max_per_lang: 400
   max_mb: 600

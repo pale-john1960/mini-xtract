@@ -36,6 +36,10 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
   skipped from footer statistics, 4 shards in parallel, no early stop (the dataset is sorted by language blocks —
   Persian is around shard 75–78). See `dev/DATA.md`.
 - **Test** button per trained model runs the evaluation job; results live in `data/evaluations/<id>.json`.
+  Each model has a Download button (`/api/models/<id>/file`).
+- Benchmark gold data (Scrapinghub, WCXB, WebMainBench 545) is imported by the download step
+  (`training/benchmarks.py`, archives in `data/downloads/`). The real HF download path was verified on 2027-01-01
+  (fa/ja pages in shards 73–79).
 - Models: `minixtract/models/model.json.gz` (latest) + `model-YYYYMMDD-HHMMSS.json.gz` per run, selectable in the
   UI (`minixtract/web/models.py`; ids resolve only inside the models directory).
 - **Not exercisable from the sandbox:** a successful HF shard read (the sandbox IP is rate-limited). The reader is
@@ -45,7 +49,7 @@ Repo: `git@github.com:pale-john1960/mini-xtract.git` (push over SSH; see `tools/
 
 ## Quick commands
 ```bash
-python -m pytest -q                                    # 89 tests (~14 s; MINIXTRACT_RETRY_SCALE=0 makes retry sleeps instant)
+python -m pytest -q                                    # 93 tests (~15 s; MINIXTRACT_RETRY_SCALE=0 makes retry sleeps instant)
 python -m minixtract.web                               # UI on http://127.0.0.1:8765
 python -m minixtract.web --train                       # headless download + train + serve
 python -m training.newsxlm --verify                    # re-hash the cache, refetch broken pages

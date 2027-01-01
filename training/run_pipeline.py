@@ -32,6 +32,13 @@ def do_download(cfg: dict, log=print, rss: bool = True, progress=None, should_st
                                max_mb=cfg["newsxlm"]["max_mb"], cache_dir=cache,
                                delay=cfg["newsxlm"].get("delay", 1.0), log=log, should_stop=should_stop,
                                progress=progress, token=token)
+    bench = cfg.get("benchmarks") or {}
+    if bench.get("sources") and not (should_stop and should_stop()):
+        from .benchmarks import run as run_bench
+
+        log("importing public gold benchmark datasets (Scrapinghub, WCXB, WebMainBench) …")
+        res["benchmarks"] = run_bench(cache, log=log, progress=progress, should_stop=should_stop, token=token,
+                                      sources=tuple(bench["sources"]), webmainbench=str(bench.get("webmainbench", "545")))
     if rss and not (should_stop and should_stop()):
         from .feeds import crawl
 
@@ -55,6 +62,9 @@ def do_train(cfg: dict, log=print, holdout: float = 0.0, evaluate_after: bool = 
     from .train import main as train_main
 
     labels, raw = cfg["data"]["labels"], cfg["data"]["raw_dir"]
+    bench_labels = Path(raw) / "bench" / "labels.jsonl"
+    if bench_labels.exists() and str(bench_labels) not in str(labels).split(","):
+        labels = f"{labels},{bench_labels}"
     log(f"building feature rows from {labels} …")
     counts = build(labels, raw, cfg["data"]["features_dir"], progress=progress, log=log)
     if not counts.get("block"):
